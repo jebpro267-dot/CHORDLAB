@@ -160,16 +160,28 @@ function AppFrame() {
     (pathname === "/analyze" &&
       (!flags.song_analysis ||
         (!flags.tensorflow_analysis && !flags.chordmini_analysis && !flags.local_analysis))) ||
+    (pathname === "/create" && !settings.navigation.create) ||
     (pathname === "/live" && !flags.live_detection) ||
     (pathname === "/tuner" && !flags.tuner) ||
     (pathname === "/chords" && !flags.chord_diagrams) ||
     (pathname === "/" && !settings.navigation.library);
 
+  const isMaintenanceBlocked =
+    settings.content.maintenance_mode && auth.account?.role !== "admin";
+
+  const announcementStyles: Record<string, string> = {
+    info: "border-primary/30 bg-primary/15 text-foreground",
+    warning: "border-amber-500/40 bg-amber-500/20 text-amber-100",
+    success: "border-emerald-500/40 bg-emerald-500/20 text-emerald-100",
+  };
+
   return (
     <>
-      {showWelcome && (
+      {showWelcome && settings.appearance.welcome_enabled && (
         <WelcomeScreen
           message={welcomeMessage}
+          brandTitle={settings.appearance.welcome_title}
+          brandSubtitle={settings.appearance.welcome_subtitle}
           onComplete={() => {
             try {
               sessionStorage.setItem("chordlab-welcome-shown", "true");
@@ -182,27 +194,47 @@ function AppFrame() {
       )}
 
       {auth.account ? (
-        <>
-          {/* Top Application Bar with Brand and Top-Right Sign Out Button */}
-          <header className="sticky top-0 z-40 flex items-center justify-between border-b border-white/5 bg-background/85 px-4 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5 backdrop-blur-xl">
-            <Link to="/" className="flex items-center gap-2 transition hover:opacity-85">
-              <div className="flex size-7 items-center justify-center rounded-lg bg-primary/20 text-primary shadow-sm shadow-primary/20">
-                <Music2 className="size-4" strokeWidth={2.5} />
+        isMaintenanceBlocked ? (
+          <div className="flex min-h-screen flex-col items-center justify-center bg-background px-6 text-center">
+            <div className="panel max-w-md space-y-4 p-8">
+              <div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
+                <ShieldCheck className="size-6" />
               </div>
-              <span className="font-semibold tracking-tight text-foreground">
-                {settings.appearance.app_name || "ChordLab"}
-              </span>
+              <h1 className="text-xl font-bold">{settings.appearance.app_name || "ChordLab"} Maintenance</h1>
+              <p className="text-sm text-muted-foreground">{settings.content.maintenance_message}</p>
+              <button
+                type="button"
+                onClick={() => void auth.signOut()}
+                className="rounded-lg border border-border bg-surface-2 px-4 py-2 text-xs font-semibold hover:text-foreground"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        ) : (
+        <div className={pathname === "/create" ? "flex h-dvh flex-col overflow-hidden" : ""}>
+          {/* Top Application Bar with Brand and Top-Right Sign Out Button */}
+          <header className="sticky top-0 z-40 flex shrink-0 items-center justify-between border-b border-white/5 bg-background/85 px-4 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5 backdrop-blur-xl">
+            <div className="flex items-center gap-2">
+              <Link to="/" className="flex items-center gap-2 transition hover:opacity-85">
+                <div className="flex size-7 items-center justify-center rounded-lg bg-primary/20 text-primary shadow-sm shadow-primary/20">
+                  <Music2 className="size-4" strokeWidth={2.5} />
+                </div>
+                <span className="font-semibold tracking-tight text-foreground">
+                  {settings.appearance.app_name || "ChordLab"}
+                </span>
+              </Link>
               {auth.account?.role === "admin" && (
                 <a
                   href="/admin/index.html"
                   title="Open Admin Console"
-                  className="flex items-center gap-1 rounded bg-primary/25 hover:bg-primary/35 px-2 py-0.5 text-[10px] font-bold tracking-wider text-primary border border-primary/30 transition-colors active:scale-95"
+                  className="flex items-center gap-1 rounded border border-primary/30 bg-primary/25 px-2 py-0.5 text-[10px] font-bold tracking-wider text-primary transition-colors hover:bg-primary/35 active:scale-95"
                 >
                   <ShieldCheck className="size-3" />
                   ADMIN
                 </a>
               )}
-            </Link>
+            </div>
 
             <div className="flex items-center gap-2">
               <span className="hidden text-xs text-muted-foreground sm:inline-block max-w-[150px] truncate">
@@ -223,7 +255,26 @@ function AppFrame() {
             </div>
           </header>
 
-          <div className="min-h-screen pb-24 w-full">
+          <div
+            className={
+              pathname === "/create"
+                ? "min-h-0 flex-1 overflow-hidden w-full pb-[calc(4.6rem+env(safe-area-inset-bottom,0px))]"
+                : "min-h-screen pb-24 w-full"
+            }
+          >
+            {settings.content.announcement_enabled &&
+              settings.content.announcement_text.trim() &&
+              pathname !== "/create" && (
+                <div className="mx-auto w-full max-w-lg px-4 pt-3">
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                      announcementStyles[settings.content.announcement_level] ?? announcementStyles["info"]
+                    }`}
+                  >
+                    {settings.content.announcement_text}
+                  </div>
+                </div>
+              )}
             {ready && unavailable ? (
               <div className="mx-auto mt-20 max-w-md px-5 text-center">
                 <h1 className="text-xl font-semibold">This feature is temporarily unavailable</h1>
@@ -236,7 +287,8 @@ function AppFrame() {
             )}
           </div>
           <BottomNav />
-        </>
+        </div>
+        )
       ) : auth.ready ? (
         <AuthScreen />
       ) : (

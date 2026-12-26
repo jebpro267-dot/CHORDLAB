@@ -40,7 +40,7 @@ import { analyzeWithTensorFlow } from "@/lib/chordmini";
 
 import { importLink } from "@/lib/link-import.functions";
 
-import { fetchSyncedLyrics, type SyncedLine } from "@/lib/lyrics-fetch.functions";
+import { fetchSyncedLyrics, generateLyricsAI, transcribeAudioLyrics, type SyncedLine } from "@/lib/lyrics-fetch.functions";
 
 import { romanizeLyrics } from "@/lib/lyrics.functions";
 
@@ -276,6 +276,32 @@ function parseFileTitleAndArtist(raw: string): { title: string; artist: string }
 
 
 
+function formatLyricsSourceLabel(source?: string): string {
+  switch (source) {
+    case "lrclib_get":
+    case "lrclib_search":
+      return "LRCLIB";
+    case "lyrics_ovh":
+      return "lyrics.ovh";
+    case "kugou":
+      return "Kugou";
+    case "description":
+      return "video description";
+    case "chordlab_lm_english":
+      return "ChordLab English LM";
+    case "chordlab_lm_hindi":
+      return "ChordLab Hindi LM";
+    case "chordlab_lm_tamil":
+      return "ChordLab Tamil LM";
+    case "whisper_tiny":
+    case "whisper_base":
+    case "whisper_small":
+      return "Whisper audio model";
+    default:
+      return source && source.startsWith("gemini_") ? "Gemini AI" : "local audio model";
+  }
+}
+
 function AnalyzePage() {
 
   const { settings } = useAppSettings();
@@ -296,9 +322,9 @@ function AnalyzePage() {
 
   const [synced, setSynced] = useState<SyncedLine[]>([]);
 
-  const [style, setStyle] = useState<Style>("auto");
+  const [style, setStyle] = useState<Style>(settings.defaults.romanization_style);
 
-  const [acrLanguage, setAcrLanguage] = useState<ACRLanguage>("auto");
+  const [acrLanguage, setAcrLanguage] = useState<ACRLanguage>(settings.defaults.acr_language);
 
   const [busy, setBusy] = useState(false);
 
@@ -319,9 +345,9 @@ function AnalyzePage() {
   const [recSecs, setRecSecs] = useState(0);
 
   const [selectedEngine, setSelectedEngine] = useState<AnalysisEngine>(
-
-    settings.features.tensorflow_analysis ? "tensorflow" : "local",
-
+    settings.defaults.analysis_engine === "local" || !settings.features.tensorflow_analysis
+      ? "local"
+      : "tensorflow",
   );
 
 
@@ -374,13 +400,7 @@ function AnalyzePage() {
 
     if (cleanA) setArtist(cleanA);
 
-    toast.success(`Selected "${cleanT}" — tap Detect chords below`);
-
-    setTimeout(() => {
-
-      void grabLyrics(true, cleanT, cleanA);
-
-    }, 200);
+    toast.success(`Selected "${cleanT}" — tap Detect chords or Analyze lyrics below`);
 
   }
 
@@ -425,6 +445,8 @@ function AnalyzePage() {
         audioUrl: string;
 
         lyrics: string;
+
+        transliteratedLyrics?: string;
 
         syncedLyrics: SyncedLine[];
 
@@ -498,11 +520,10 @@ function AnalyzePage() {
 
 
 
-      // Transliteration if selected
+      // Transliteration: reuse direct Whisper/Seq2Seq output when available, else call local /api/romanize
+      let romanized = res.transliteratedLyrics || "";
 
-      let romanized = "";
-
-      if (res.lyrics && res.lyrics.trim() && style !== "english" && settings.features.lyric_romanization) {
+      if (!romanized && res.lyrics && res.lyrics.trim() && style !== "english" && settings.features.lyric_romanization) {
 
         setStage("Transliterating lyrics");
 
@@ -595,75 +616,107 @@ function AnalyzePage() {
 
 
   async function grabLyrics(
-
     silent = false,
-
     lookupTitle?: string,
-
     lookupArtist?: string,
-
     durationHint?: number,
-
-  ): Promise<SyncedLine[]> {
-
+    audioOverride?: File,
+  ): Promise<{ plain: string; transliterated?: string; synced: SyncedLine[] } | null> {
+    const audioTarget = audioOverride || file;
     const t = (lookupTitle || title).trim();
-
     const a = (lookupArtist || artist).trim();
 
-    if (!t) {
-
-      if (!silent) toast.error("Add a title first");
-
-      return [];
-
+    if (!audioTarget && !t) {
+      if (!silent) toast.error("Choose an audio file or add a title first");
+      return null;
     }
 
     setFetchingLyrics(true);
-
     try {
-
-      const res = await fetchSyncedLyrics({
-
-        data: { title: t, ...(a ? { artist: a } : {}), ...(durationHint ? { duration: durationHint } : {}) },
-
-      });
+      // Primary: directly analyze the song audio with local Whisper (+ neural Hinglish/Tanglish) — NO online fetching!
+      const res = audioTarget
+        ? await transcribeAudioLyrics({
+            file: audioTarget,
+            language: acrLanguage,
+            style,
+          })
+        : await fetchSyncedLyrics({
+            data: { title: t, ...(a ? { artist: a } : {}), ...(durationHint ? { duration: durationHint } : {}) },
+          });
 
       if (res.found && (res.plain || res.synced.length)) {
-
-        setLyrics(res.plain);
-
+        const plainText = res.plain || res.synced.map((l) => l.text).join("\n");
+        const useTranslit =
+          Boolean(res.transliterated) &&
+          (style === "hinglish" || style === "tanglish" || style === "auto");
+        setLyrics(useTranslit && res.transliterated ? `${plainText}\n\n--- Romanized ---\n${res.transliterated}` : plainText);
         setSynced(res.synced);
 
         if (!silent) {
-
+          const srcLabel = formatLyricsSourceLabel(res.source);
           toast.success(
-
-            res.synced.length ? "Found time-synced lyrics" : "Found lyrics (no timings available)",
-
+            audioTarget
+              ? res.transliterated
+                ? `Transcribed lyrics from audio via ${srcLabel} (+ neural ${res.language === "tamil" ? "Tanglish" : "Hinglish"})`
+                : `Transcribed ${res.synced.length} timed lines directly from audio via ${srcLabel}`
+              : `Generated lyrics locally via ${srcLabel}`,
           );
-
         }
-
-        return res.synced;
-
+        return { plain: plainText, transliterated: res.transliterated, synced: res.synced };
       }
 
-      if (!silent) toast.info("No lyrics found in public catalog. You can paste or type them below.");
-
-      return [];
-
+      if (!silent) toast.info("No clear sung lyrics detected in the audio. You can paste lyrics below or tap AI.");
+      return null;
     } catch {
-
-      if (!silent) toast.error("Lyrics lookup timed out or failed");
-
-      return [];
-
+      if (!silent) toast.error("Audio lyrics transcription failed");
+      return null;
     } finally {
-
       setFetchingLyrics(false);
-
     }
+  }
 
+  async function generateLyricsWithAI() {
+    const t = title.trim();
+    const a = artist.trim();
+    if (!t) {
+      toast.error("Add a title first");
+      return;
+    }
+    setFetchingLyrics(true);
+    try {
+      const res = await generateLyricsAI({
+        data: {
+          title: t,
+          ...(a ? { artist: a } : {}),
+          language: acrLanguage,
+          style,
+          engine: "chordlab",
+        },
+      });
+      if (res.found && (res.plain || res.synced.length)) {
+        const useTranslit =
+          Boolean(res.transliterated) &&
+          (style === "hinglish" || style === "tanglish" || style === "auto");
+        const displayed =
+          useTranslit && res.transliterated
+            ? `${res.plain}\n\n--- Romanized ---\n${res.transliterated}`
+            : res.plain || res.synced.map((l) => l.text).join("\n");
+        setLyrics(displayed);
+        setSynced(res.synced);
+        const srcLabel = formatLyricsSourceLabel(res.source);
+        toast.success(
+          res.transliterated
+            ? `Generated via ${srcLabel} (+ neural ${res.language === "tamil" ? "Tanglish" : "Hinglish"})`
+            : `Generated original lyrics via ${srcLabel}`,
+        );
+      } else {
+        toast.info("Could not generate lyrics for this title. Try Fetch lyrics or paste manually.");
+      }
+    } catch {
+      toast.error("Lyrics generation failed");
+    } finally {
+      setFetchingLyrics(false);
+    }
   }
 
 
@@ -892,25 +945,29 @@ function AnalyzePage() {
 
       let syncedLines = currentSynced;
 
-      if (!lyricText.trim() && currentTitle && settings.features.lyrics_lookup) {
+      let presetRomanized = "";
 
-        setStage("Looking up lyrics");
+      if (!lyricText.trim() && settings.features.lyrics_lookup) {
+
+        setStage("Transcribing lyrics directly from audio…");
 
         setProgress(88);
 
-        const found = await grabLyrics(true, currentTitle, currentArtist, duration);
+        const found = await grabLyrics(true, currentTitle, currentArtist, duration, targetFile);
 
-        if (found.length) syncedLines = found;
-
-        lyricText = found.length ? found.map((l) => l.text).join("\n") : lyricText;
+        if (found) {
+          if (found.synced.length) syncedLines = found.synced;
+          if (found.plain.trim()) lyricText = found.plain;
+          if (found.transliterated) presetRomanized = found.transliterated;
+        }
 
       }
 
 
 
-      let romanized = "";
+      let romanized = presetRomanized;
 
-      if (lyricText.trim() && style !== "english" && settings.features.lyric_romanization) {
+      if (!romanized && lyricText.trim() && style !== "english" && settings.features.lyric_romanization) {
 
         setStage("Transliterating lyrics");
 
@@ -1008,14 +1065,10 @@ function AnalyzePage() {
 
     <div className="mx-auto w-full max-w-lg px-4 pt-6">
 
-      <h1 className="text-2xl font-semibold tracking-tight">Analyze a song</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{settings.content.analyze_title}</h1>
 
       <p className="mt-1 text-sm text-muted-foreground">
-
-        Your TensorFlow chord model runs through the Python API, with ChordMini and on-device
-
-        analysis as fallbacks.
-
+        {settings.content.analyze_description}
       </p>
 
 
@@ -1320,39 +1373,39 @@ function AnalyzePage() {
 
           <Label htmlFor="lyrics">Lyrics (optional)</Label>
 
-          {settings.features.lyrics_lookup && <Button
-
-            size="sm"
-
-            variant="secondary"
-
-            onClick={() => void grabLyrics()}
-
-            disabled={fetchingLyrics}
-
-          >
-
-            {fetchingLyrics ? (
-
-              <Loader2 className="size-4 animate-spin" />
-
-            ) : (
-
-              <TextSearch className="size-4" />
-
-            )}
-
-            Generate lyrics (Gemini)
-
-          </Button>}
+          {settings.features.lyrics_lookup && (
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void grabLyrics()}
+                disabled={fetchingLyrics}
+              >
+                {fetchingLyrics ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <TextSearch className="size-4" />
+                )}
+                Analyze lyrics
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void generateLyricsWithAI()}
+                disabled={fetchingLyrics}
+                title="Generate lyrics directly with Gemini AI"
+              >
+                <Wand2 className="size-3.5" />
+                AI
+              </Button>
+            </div>
+          )}
 
         </div>
 
         <p className="mt-1 text-xs text-muted-foreground">
 
-          Fetch time-synced lyrics by title and artist, or paste your own. Add markers like [Verse]
-
-          or [Chorus] to shape the sheet.
+          Listens directly to your song audio using the local Whisper model (English, Hindi, Tamil) with automatic neural Hinglish/Tanglish transliteration — no online lyrics fetching. Tap AI to compose original lyrics with ChordLab&apos;s local LM.
 
         </p>
 

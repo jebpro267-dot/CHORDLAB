@@ -320,7 +320,7 @@ function medianInterval(beats: number[]): number | null {
 export function toAnalysisResult(
   beatsPayload: Json,
   chordsPayload: Json,
-  duration: number,
+  duration: number, keyPayload?: Json,
 ): AnalysisResult {
   const { beats, downbeats } = parseBeats(beatsPayload);
   const chords = parseChords(chordsPayload);
@@ -364,6 +364,12 @@ export function toAnalysisResult(
   });
 
   const key = estimateKeyFromChords(chords);
+  const serverKeyStr = typeof keyPayload?.["key"] === "string" ? String(keyPayload["key"]) : "";
+  const serverKeyPc = num(keyPayload?.["keyPc"]);
+  const serverMode = keyPayload?.["mode"] === "minor" || keyPayload?.["mode"] === "major" ? keyPayload["mode"] : null;
+  const resolvedKeyPc = serverKeyPc !== null && serverKeyPc >= 0 && serverKeyPc <= 11 ? Math.round(serverKeyPc) : key.pc;
+  const resolvedMode: "major" | "minor" = serverMode ?? key.mode;
+  const resolvedKeyName = serverKeyStr || pcToNote(resolvedKeyPc) + (resolvedMode === "minor" ? "m" : "");
   const langRaw = (chordsPayload["language"] ?? beatsPayload["language"]) as string | undefined;
   const language: "english" | "hindi" | "tamil" | undefined =
     langRaw === "english" || langRaw === "hindi" || langRaw === "tamil" ? langRaw : undefined;
@@ -372,9 +378,9 @@ export function toAnalysisResult(
     duration: total,
     bpm,
     beats: grid,
-    key: pcToNote(key.pc) + (key.mode === "minor" ? "m" : ""),
-    keyPc: key.pc,
-    mode: key.mode,
+    key: resolvedKeyName,
+    keyPc: resolvedKeyPc,
+    mode: resolvedMode,
     timeSignature: Math.round(timeSignature),
     chords,
     beatChords,
@@ -434,6 +440,7 @@ export async function analyzeWithChordMini(
       (json["beats"] ?? {}) as Json,
       (json["chords"] ?? {}) as Json,
       duration,
+      (json["key"] ?? undefined) as Json | undefined,
     );
     return { ok: true, analysis, models };
   } catch (error) {
@@ -471,6 +478,7 @@ export async function analyzeWithTensorFlow(
       (json["beats"] ?? {}) as Json,
       (json["chords"] ?? {}) as Json,
       duration,
+      (json["key"] ?? undefined) as Json | undefined,
     );
     return { ok: true, analysis };
   } catch (error) {

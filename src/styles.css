@@ -132,43 +132,49 @@
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
     overflow-x: clip;
-    scroll-behavior: smooth;
   }
 
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
-    overflow-x: clip;
     min-height: 100%;
     margin: 0;
     padding: 0;
-    -webkit-overflow-scrolling: touch;
   }
 
   #root {
     min-height: 100%;
   }
 
-  /* Universal high-contrast smooth scrollbars */
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: oklch(0.42 0.02 262) transparent;
-  }
-
+  /* High-contrast, easy-to-grab scrollbars for Chromium / WebView */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 10px;
+    height: 10px;
   }
   ::-webkit-scrollbar-track {
-    background: transparent;
+    background: oklch(0.14 0.015 260 / 0.6);
   }
   ::-webkit-scrollbar-thumb {
-    background: oklch(0.42 0.02 262 / 0.8);
+    background: oklch(0.45 0.025 262 / 0.85);
     border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.55 0.02 262);
+    background: oklch(0.6 0.03 262);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: auto;
+      scrollbar-color: oklch(0.45 0.025 262) transparent;
+    }
   }
 }
 

@@ -1208,7 +1208,7 @@ export function CreateMusicPage() {
   const lcdTick = Math.floor((currentBeat % 1) * 100);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] bg-[#1c1d22] text-zinc-100 font-sans select-none overflow-hidden">
+    <div className="flex flex-col h-full min-h-0 bg-[#1c1d22] text-zinc-100 font-sans select-none overflow-hidden">
       {/* ======================================================== */}
       {/* 1. TOP TRANSPORT HEADER (GARAGEBAND TITANIUM BAR)         */}
       {/* ======================================================== */}

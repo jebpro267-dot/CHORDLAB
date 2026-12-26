@@ -8,23 +8,43 @@
  *  3. PERMANENT_BACKEND_URL hard-coded fallback (Cloudflare tunnel)
  *  4. LOCAL_WIFI_BACKEND_URL fallback (Direct local PC IP on Wi-Fi)
  */
-export const PERMANENT_BACKEND_URL = "https://enter-decent-blink-wallet.trycloudflare.com";
-export const LOCAL_WIFI_BACKEND_URL = "http://192.168.0.109:8000";
+export const PERMANENT_BACKEND_URL = "https://scenarios-outputs-benz-harvard.trycloudflare.com";
+export const LOCAL_WIFI_BACKEND_URL = "http://192.168.0.110:8000";
+
+const DEAD_LEGACY_HOSTS = [
+  "onrender.com",
+  "certification-manga-framing-varied",
+  "enter-decent-blink-wallet",
+];
+
+/**
+ * Detects whether the app is running inside a native Capacitor WebView
+ * (Android/iOS) rather than a regular desktop or mobile web browser.
+ */
+export function isNativePlatform(): boolean {
+  if (typeof window === "undefined") return false;
+  const proto = window.location.protocol;
+  if (proto === "capacitor:" || proto === "ionic:" || proto === "file:") return true;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  return false;
+}
 
 /**
  * Returns the currently active backend base URL.
- * Users can override the server from Settings — any https:// or local Wi-Fi http:// URL is accepted.
+ *
+ * Priority:
+ *  1. Value stored in localStorage under "chordlab_backend_url" (discarding dead legacy URLs)
+ *  2. VITE_BACKEND_URL env var (set at build time)
+ *  3. Same-origin ("") when running in a web browser (Vite proxy / FastAPI host / tunnel)
+ *  4. PERMANENT_BACKEND_URL hard-coded fallback when running in a native Capacitor app
  */
 export function getBackendBaseUrl(): string {
   try {
     const custom = localStorage.getItem("chordlab_backend_url");
     if (custom && custom.trim()) {
       const trimmed = custom.trim().replace(/\/+$/, "");
-      // Discard dead legacy URLs automatically
-      if (
-        !trimmed.includes("onrender.com") &&
-        !trimmed.includes("certification-manga-framing-varied")
-      ) {
+      if (!DEAD_LEGACY_HOSTS.some((host) => trimmed.includes(host))) {
         return trimmed;
       }
       localStorage.removeItem("chordlab_backend_url");
@@ -32,7 +52,10 @@ export function getBackendBaseUrl(): string {
   } catch {
     // ignore
   }
-  return (import.meta.env["VITE_BACKEND_URL"] || PERMANENT_BACKEND_URL).replace(/\/+$/, "");
+  const envUrl = (import.meta.env["VITE_BACKEND_URL"] || "").replace(/\/+$/, "");
+  if (envUrl && !DEAD_LEGACY_HOSTS.some((host) => envUrl.includes(host))) return envUrl;
+  if (!isNativePlatform()) return "";
+  return PERMANENT_BACKEND_URL.replace(/\/+$/, "");
 }
 
 /**

@@ -2,6 +2,77 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 import { backendJson } from "./backend";
 
+export type ThemePresetId =
+  | "studio-dark"
+  | "midnight"
+  | "warm-analog"
+  | "emerald-stage"
+  | "pure-oled";
+
+export interface ThemePresetTokens {
+  id: ThemePresetId;
+  label: string;
+  description: string;
+  background: string;
+  surface: string;
+  surface2: string;
+  border: string;
+  sheet: string;
+}
+
+export const THEME_PRESETS: ThemePresetTokens[] = [
+  {
+    id: "studio-dark",
+    label: "Studio Dark",
+    description: "Classic cool slate rack",
+    background: "oklch(0.17 0.018 260)",
+    surface: "oklch(0.215 0.02 260)",
+    surface2: "oklch(0.26 0.022 262)",
+    border: "oklch(0.32 0.022 262)",
+    sheet: "oklch(0.205 0.019 260)",
+  },
+  {
+    id: "midnight",
+    label: "Midnight Blue",
+    description: "Deep concert indigo",
+    background: "oklch(0.14 0.032 255)",
+    surface: "oklch(0.19 0.036 255)",
+    surface2: "oklch(0.24 0.04 255)",
+    border: "oklch(0.31 0.04 255)",
+    sheet: "oklch(0.175 0.03 255)",
+  },
+  {
+    id: "warm-analog",
+    label: "Warm Analog",
+    description: "Vintage tube amp brown",
+    background: "oklch(0.165 0.022 50)",
+    surface: "oklch(0.21 0.025 50)",
+    surface2: "oklch(0.26 0.028 50)",
+    border: "oklch(0.34 0.03 50)",
+    sheet: "oklch(0.2 0.022 50)",
+  },
+  {
+    id: "emerald-stage",
+    label: "Emerald Stage",
+    description: "Dark green studio room",
+    background: "oklch(0.145 0.026 165)",
+    surface: "oklch(0.195 0.03 165)",
+    surface2: "oklch(0.245 0.032 165)",
+    border: "oklch(0.32 0.035 165)",
+    sheet: "oklch(0.18 0.025 165)",
+  },
+  {
+    id: "pure-oled",
+    label: "Pure OLED",
+    description: "True black battery saver",
+    background: "oklch(0.05 0 0)",
+    surface: "oklch(0.13 0.005 260)",
+    surface2: "oklch(0.18 0.008 260)",
+    border: "oklch(0.27 0.01 260)",
+    sheet: "oklch(0.11 0.005 260)",
+  },
+];
+
 export interface AppSettings {
   features: {
     song_analysis: boolean;
@@ -19,6 +90,7 @@ export interface AppSettings {
   navigation: {
     library: boolean;
     analyze: boolean;
+    create: boolean;
     live: boolean;
     chords: boolean;
     tuner: boolean;
@@ -31,10 +103,48 @@ export interface AppSettings {
     empty_description: string;
     primary_color: string;
     accent_color: string;
+    theme_preset: ThemePresetId;
+    border_radius: number;
+    welcome_enabled: boolean;
+    welcome_title: string;
+    welcome_subtitle: string;
   };
   layout: {
     show_quick_actions: boolean;
     show_song_search: boolean;
+  };
+  content: {
+    analyze_title: string;
+    analyze_description: string;
+    live_title: string;
+    live_description: string;
+    chords_title: string;
+    chords_description: string;
+    tuner_title: string;
+    tuner_description: string;
+    settings_title: string;
+    settings_description: string;
+    announcement_enabled: boolean;
+    announcement_text: string;
+    announcement_level: "info" | "warning" | "success";
+    maintenance_mode: boolean;
+    maintenance_message: string;
+  };
+  defaults: {
+    analysis_engine: "tensorflow" | "local";
+    acr_language: "auto" | "english" | "hindi" | "tamil";
+    romanization_style: "auto" | "hinglish" | "tanglish" | "english";
+    tuner_instrument: string;
+    tuner_a4_hz: number;
+    default_instrument: string;
+    default_use_flats: boolean;
+  };
+  limits: {
+    max_analysis_mb: number;
+    max_separation_mb: number;
+    max_link_duration_seconds: number;
+    gemini_model: string;
+    demucs_timeout_seconds: number;
   };
 }
 
@@ -52,7 +162,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     live_detection: true,
     tuner: true,
   },
-  navigation: { library: true, analyze: true, live: true, chords: true, tuner: true },
+  navigation: {
+    library: true,
+    analyze: true,
+    create: true,
+    live: true,
+    chords: true,
+    tuner: true,
+  },
   appearance: {
     app_name: "ChordLab",
     home_title: "Your song library",
@@ -61,55 +178,100 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     empty_description: "Upload an audio file and ChordLab will work out the chords, key and tempo.",
     primary_color: "#eeb64a",
     accent_color: "#4bbdb4",
+    theme_preset: "studio-dark",
+    border_radius: 0.9,
+    welcome_enabled: true,
+    welcome_title: "CHORDLAB",
+    welcome_subtitle: "Harmonic Studio & Multi-Lingual Chord AI",
   },
   layout: { show_quick_actions: true, show_song_search: true },
+  content: {
+    analyze_title: "Analyze a song",
+    analyze_description:
+      "Paste a YouTube or Spotify link, record live audio, or upload a file to detect chords, key, tempo and lyrics.",
+    live_title: "Live chords",
+    live_description: "Listen through your microphone and lock in chords on every beat.",
+    chords_title: "Chord library",
+    chords_description: "Every chord, drawn for whichever instrument you play.",
+    tuner_title: "Guitar Tuner",
+    tuner_description: "Tap a string peg to hear its tone, or turn on Auto mode to tune hands-free.",
+    settings_title: "Settings",
+    settings_description: "Manage AI models, server routes & audio preferences",
+    announcement_enabled: false,
+    announcement_text: "",
+    announcement_level: "info",
+    maintenance_mode: false,
+    maintenance_message: "ChordLab is currently undergoing maintenance. Please check back shortly.",
+  },
+  defaults: {
+    analysis_engine: "tensorflow",
+    acr_language: "auto",
+    romanization_style: "auto",
+    tuner_instrument: "guitar_standard",
+    tuner_a4_hz: 440,
+    default_instrument: "guitar",
+    default_use_flats: false,
+  },
+  limits: {
+    max_analysis_mb: 20,
+    max_separation_mb: 50,
+    max_link_duration_seconds: 900,
+    gemini_model: "gemini-flash-lite-latest",
+    demucs_timeout_seconds: 45,
+  },
 };
+
+export function mergeAppSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
+  const src = raw ?? {};
+  return {
+    features: { ...DEFAULT_APP_SETTINGS.features, ...(src.features ?? {}) },
+    navigation: { ...DEFAULT_APP_SETTINGS.navigation, ...(src.navigation ?? {}) },
+    appearance: { ...DEFAULT_APP_SETTINGS.appearance, ...(src.appearance ?? {}) },
+    layout: { ...DEFAULT_APP_SETTINGS.layout, ...(src.layout ?? {}) },
+    content: { ...DEFAULT_APP_SETTINGS.content, ...(src.content ?? {}) },
+    defaults: { ...DEFAULT_APP_SETTINGS.defaults, ...(src.defaults ?? {}) },
+    limits: { ...DEFAULT_APP_SETTINGS.limits, ...(src.limits ?? {}) },
+  };
+}
 
 interface AppSettingsContextValue {
   settings: AppSettings;
   ready: boolean;
+  refresh: () => void;
 }
 
 const AppSettingsContext = createContext<AppSettingsContextValue>({
   settings: DEFAULT_APP_SETTINGS,
   ready: false,
+  refresh: () => {},
 });
 
-/**
- * React context provider that fetches server-driven application settings on
- * mount and makes them available to all descendant components.  It also applies
- * CSS custom-property overrides (primary colour, accent colour) whenever the
- * settings change, keeping the theme in sync with the backend configuration.
- *
- * Falls back to `DEFAULT_APP_SETTINGS` while the fetch is pending or if the
- * backend is unavailable.
- *
- * @param children - Child React nodes that will receive the settings context.
- */
 const SETTINGS_CACHE_KEY = "chordlab_cached_app_settings";
 
 export function AppSettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
       const cached = localStorage.getItem(SETTINGS_CACHE_KEY);
-      return cached ? (JSON.parse(cached) as AppSettings) : DEFAULT_APP_SETTINGS;
+      return cached ? mergeAppSettings(JSON.parse(cached) as Partial<AppSettings>) : DEFAULT_APP_SETTINGS;
     } catch {
       return DEFAULT_APP_SETTINGS;
     }
   });
   const [ready, setReady] = useState(true);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 4000);
+    const abortTimer = setTimeout(() => controller.abort(), 4500);
 
-    void backendJson<AppSettings>("/api/public-config", { signal: controller.signal })
+    void backendJson<Partial<AppSettings>>("/api/public-config", { signal: controller.signal })
       .then((config) => {
         if (active) {
-          setSettings(config);
+          const merged = mergeAppSettings(config);
+          setSettings(merged);
           try {
-            localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(config));
+            localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(merged));
           } catch {
             // ignore
           }
@@ -127,12 +289,23 @@ export function AppSettingsProvider({ children }: { children: ReactNode }) {
       clearTimeout(abortTimer);
       controller.abort();
     };
-  }, []);
+  }, [tick]);
 
   useEffect(() => {
     const root = document.documentElement.style;
+    const preset =
+      THEME_PRESETS.find((p) => p.id === settings.appearance.theme_preset) ?? THEME_PRESETS[0]!;
+    root.setProperty("--background", preset.background);
+    root.setProperty("--surface", preset.surface);
+    root.setProperty("--surface-2", preset.surface2);
+    root.setProperty("--card", preset.surface);
+    root.setProperty("--popover", preset.surface);
+    root.setProperty("--border", preset.border);
+    root.setProperty("--sheet", preset.sheet);
+    root.setProperty("--radius", `${settings.appearance.border_radius || 0.9}rem`);
     root.setProperty("--primary", settings.appearance.primary_color);
     root.setProperty("--ring", settings.appearance.primary_color);
+    root.setProperty("--chord", settings.appearance.primary_color);
     root.setProperty("--sidebar-primary", settings.appearance.primary_color);
     root.setProperty("--accent", settings.appearance.accent_color);
     root.setProperty("--beat", settings.appearance.accent_color);
@@ -141,18 +314,12 @@ export function AppSettingsProvider({ children }: { children: ReactNode }) {
   }, [settings]);
 
   return (
-    <AppSettingsContext.Provider value={{ settings, ready }}>
+    <AppSettingsContext.Provider value={{ settings, ready, refresh: () => setTick((t) => t + 1) }}>
       {children}
     </AppSettingsContext.Provider>
   );
 }
 
-/**
- * React hook that returns the current application settings and a `ready` flag
- * indicating whether the settings have been loaded from the server.
- *
- * @returns `{ settings, ready }` from the nearest `<AppSettingsProvider>`.
- */
 export function useAppSettings(): AppSettingsContextValue {
   return useContext(AppSettingsContext);
 }

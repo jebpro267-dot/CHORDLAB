@@ -74,8 +74,15 @@ import {
 } from "@/components/ui/select";
 
 import { useAuth } from "@/lib/auth";
+import { useAppSettings } from "@/lib/app-settings";
 
-import { backendFetch, getBackendBaseUrl, setBackendBaseUrl } from "@/lib/backend";
+import {
+  backendFetch,
+  getBackendBaseUrl,
+  LOCAL_WIFI_BACKEND_URL,
+  PERMANENT_BACKEND_URL,
+  setBackendBaseUrl,
+} from "@/lib/backend";
 
 import { clearAudioStore } from "@/lib/audio-store";
 
@@ -112,6 +119,7 @@ export const Route = createFileRoute("/settings")({
 export function SettingsPage() {
 
   const auth = useAuth();
+  const { settings } = useAppSettings();
 
   const [serverUrl, setServerUrl] = useState(() => getBackendBaseUrl());
 
@@ -383,9 +391,9 @@ export function SettingsPage() {
 
           <div>
 
-            <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{settings.content.settings_title}</h1>
 
-            <p className="text-xs text-muted-foreground">Manage AI models, server routes & audio preferences</p>
+            <p className="text-xs text-muted-foreground">{settings.content.settings_description}</p>
 
           </div>
 
@@ -419,7 +427,9 @@ export function SettingsPage() {
           </div>
           <div className="mt-3 rounded-lg bg-black/25 p-2.5 text-[11px] text-muted-foreground">
             <span className="font-medium text-foreground">Web Browser Access:</span> Visit{" "}
-            <span className="font-mono text-primary font-medium">{getBackendBaseUrl()}/admin</span> (User: <span className="font-mono text-amber-400">jebin</span> / Pass: <span className="font-mono text-amber-400">jebpro@8898</span>).
+            <span className="font-mono text-primary font-medium">
+              {getBackendBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "")}/admin
+            </span> (User: <span className="font-mono text-amber-400">jebin</span> / Pass: <span className="font-mono text-amber-400">jebpro@8898</span>).
           </div>
         </section>
 
@@ -573,7 +583,7 @@ export function SettingsPage() {
 
                   onChange={(e) => setServerUrl(e.target.value)}
 
-                  placeholder="https://enter-decent-blink-wallet.trycloudflare.com"
+                  placeholder={PERMANENT_BACKEND_URL}
 
                   className="font-mono text-xs"
 
@@ -605,7 +615,7 @@ export function SettingsPage() {
 
                   type="button"
 
-                  onClick={() => handlePresetSelect("https://enter-decent-blink-wallet.trycloudflare.com")}
+                  onClick={() => handlePresetSelect(PERMANENT_BACKEND_URL)}
 
                   className="flex flex-col items-start rounded-xl border border-primary/40 bg-primary/10 p-2.5 text-left transition hover:border-primary"
 
@@ -613,7 +623,9 @@ export function SettingsPage() {
 
                   <span className="text-xs font-semibold text-primary">Cloudflare Tunnel (Online)</span>
 
-                  <span className="font-mono text-[10px] text-muted-foreground">enter-decent-blink-wallet...</span>
+                  <span className="font-mono text-[10px] text-muted-foreground truncate w-full">
+                    {PERMANENT_BACKEND_URL.replace(/^https?:\/\//, "")}
+                  </span>
 
                 </button>
 
@@ -621,7 +633,7 @@ export function SettingsPage() {
 
                   type="button"
 
-                  onClick={() => handlePresetSelect("http://192.168.0.109:8000")}
+                  onClick={() => handlePresetSelect(LOCAL_WIFI_BACKEND_URL)}
 
                   className="flex flex-col items-start rounded-xl border border-white/10 bg-background/50 p-2.5 text-left transition hover:border-primary/50"
 
@@ -629,7 +641,9 @@ export function SettingsPage() {
 
                   <span className="text-xs font-semibold text-foreground">Local PC Wi-Fi (Ultra Fast)</span>
 
-                  <span className="font-mono text-[10px] text-muted-foreground">192.168.0.109:8000</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {LOCAL_WIFI_BACKEND_URL.replace(/^https?:\/\//, "")}
+                  </span>
 
                 </button>
 

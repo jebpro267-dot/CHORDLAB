@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: chordlab-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: ADMIN_USERNAME
+        value: jebin
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: WHISPER_MODEL
+        value: base
+      - key: DEMUCS_MODEL
+        value: htdemucs
+      - key: CORS_ORIGINS
+        value: "https://localhost,capacitor://localhost,http://localhost"

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Check, Globe, LoaderCircle, Music2, RefreshCw, Server, UserRoundPlus } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
-import { getBackendBaseUrl, setBackendBaseUrl } from "@/lib/backend";
+import { getBackendBaseUrl, PERMANENT_BACKEND_URL, setBackendBaseUrl } from "@/lib/backend";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -246,7 +246,7 @@ export function AuthScreen() {
                     type="button"
                     className="hover:underline"
                     onClick={() => {
-                      const tunnel = "https://enter-decent-blink-wallet.trycloudflare.com";
+                      const tunnel = PERMANENT_BACKEND_URL;
                       setServerUrlInput(tunnel);
                       setBackendBaseUrl(tunnel);
                       setServerStatus("Set to active Cloudflare tunnel");

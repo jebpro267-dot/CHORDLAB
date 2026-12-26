@@ -45,10 +45,12 @@ import { InstrumentPicker } from "@/components/InstrumentPicker";
 import { StudioPanel } from "@/components/StudioPanel";
 
 import { getAudio, deleteAudio } from "@/lib/audio-store";
+import { STEMS } from "@/lib/studio";
 
 import { downloadSheetImage, downloadSheetPdf, downloadText } from "@/lib/export";
 
 import { useInstrument } from "@/lib/prefs";
+import { useAppSettings } from "@/lib/app-settings";
 
 import { buildSheet, sheetToText, uniqueChords } from "@/lib/sheet";
 
@@ -107,6 +109,7 @@ function SongPage() {
   const { id } = Route.useParams();
 
   const navigate = useNavigate();
+  const { settings } = useAppSettings();
 
   const [song, setSong] = useState<Song | null>(null);
 
@@ -120,7 +123,7 @@ function SongPage() {
 
   const [showRoman, setShowRoman] = useState(true);
 
-  const [useFlats, setUseFlats] = useState(false);
+  const [useFlats, setUseFlats] = useState(settings.defaults.default_use_flats);
 
   const [scrollSpeed, setScrollSpeed] = useState(0);
 
@@ -177,13 +180,34 @@ function SongPage() {
 
 
   useEffect(() => {
-
     if (!scrollSpeed) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    let carry = 0;
+    const pxPerSecond = scrollSpeed * 22;
 
-    const iv = window.setInterval(() => window.scrollBy(0, scrollSpeed), 60);
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      carry += pxPerSecond * dt;
+      if (carry >= 1) {
+        const step = Math.floor(carry);
+        carry -= step;
+        const maxY = Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight,
+        );
+        if (window.scrollY >= maxY - 1) {
+          setScrollSpeed(0);
+          return;
+        }
+        window.scrollBy({ top: step, left: 0, behavior: "instant" });
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
 
-    return () => window.clearInterval(iv);
-
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [scrollSpeed]);
 
 
@@ -341,6 +365,14 @@ function SongPage() {
             deleteSong(song.id);
 
             void deleteAudio(song.id);
+            for (const s of STEMS) {
+              void deleteAudio(`${song.id}::${s}`);
+            }
+            try {
+              localStorage.removeItem(`chordlab.stems.meta.${song.id}`);
+            } catch {
+              /* ignore */
+            }
 
             toast.success("Deleted");
 
@@ -445,25 +477,20 @@ function SongPage() {
 
 
         <div className="flex items-center justify-between gap-4">
-
-          <span className="text-sm">Autoscroll</span>
-
+          <span className="text-sm">
+            Autoscroll{" "}
+            <span className="font-mono text-xs text-muted-foreground">
+              {scrollSpeed ? `(${scrollSpeed}x)` : "(Off)"}
+            </span>
+          </span>
           <Slider
-
             className="w-36"
-
             min={0}
-
             max={6}
-
             step={1}
-
             value={[scrollSpeed]}
-
             onValueChange={([v]) => setScrollSpeed(v ?? 0)}
-
           />
-
         </div>
 
       </div>

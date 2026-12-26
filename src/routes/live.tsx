@@ -10,6 +10,7 @@ import { InstrumentPicker } from "@/components/InstrumentPicker";
 import { LiveChordDetector } from "@/lib/audio-analysis";
 import { SHARP_NOTES } from "@/lib/chords";
 import { useInstrument } from "@/lib/prefs";
+import { useAppSettings } from "@/lib/app-settings";
 
 export const Route = createFileRoute("/live")({
   head: () => ({
@@ -39,6 +40,7 @@ interface Cell {
 }
 
 function LivePage() {
+  const { settings } = useAppSettings();
   const detectorRef = useRef<LiveChordDetector | null>(null);
   const latestRef = useRef("N");
   const tapsRef = useRef<number[]>([]);
@@ -118,9 +120,9 @@ function LivePage() {
 
   return (
     <div className="mx-auto w-full max-w-lg px-4 pt-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Live chords</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{settings.content.live_title}</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        One chord is locked in on every {division === 2 ? "half beat" : "beat"} while you play.
+        {settings.content.live_description} (every {division === 2 ? "half beat" : "beat"})
       </p>
 
       <div className="panel mt-5 flex flex-col items-center gap-4 p-6">

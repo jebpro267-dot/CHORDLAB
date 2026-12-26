@@ -2,18 +2,39 @@ import { unzipSync } from "fflate";
 import { backendFetch } from "./backend";
 import { STEMS, type StemName } from "./studio";
 
+export interface StemManifestEntry {
+  name: StemName;
+  label: string;
+  prominence_pct: number;
+  confidence: number;
+  active_seconds: number;
+  source: string;
+}
+
+export interface StemManifest {
+  engine: "demucs" | "dsp_fallback" | string;
+  duration?: number;
+  detected_stems: StemName[];
+  stems: StemManifestEntry[];
+}
+
+export interface SeparatedStem {
+  name: StemName;
+  blob: Blob;
+  prominencePct?: number;
+  confidence?: number;
+}
+
+export interface SeparationResult {
+  stems: SeparatedStem[];
+  manifest?: StemManifest;
+}
+
 /**
  * Uploads an audio file to the backend stem-separation endpoint and returns
- * the individual stems as typed Blobs.  The server responds with a ZIP archive
- * containing one audio file per stem (vocals, drums, bass, other).
- *
- * @param file - Audio `File` or `Blob` to separate.
- * @returns Array of `{ name, blob }` objects, one per detected stem.
- * @throws {Error} When the server returns an error or the response body is invalid.
+ * ONLY the stems genuinely detected in the song, plus optional manifest metadata.
  */
-export async function startSeparation(
-  file: File | Blob,
-): Promise<{ name: StemName; blob: Blob }[]> {
+export async function startSeparation(file: File | Blob): Promise<SeparationResult> {
   const form = new FormData();
   let filename = "audio.wav";
   if (file instanceof File && file.name) {
@@ -33,18 +54,43 @@ export async function startSeparation(
     const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
     throw new Error(body.detail ?? body.error ?? "Could not separate stems.");
   }
+
   const archive = unzipSync(new Uint8Array(await res.arrayBuffer()));
-  return STEMS.flatMap((name) => {
+  let manifest: StemManifest | undefined;
+  const manifestEntry = Object.entries(archive).find(([path]) =>
+    /(?:^|\/)manifest\.json$/i.test(path),
+  );
+  if (manifestEntry) {
+    try {
+      manifest = JSON.parse(new TextDecoder().decode(manifestEntry[1])) as StemManifest;
+    } catch {
+      manifest = undefined;
+    }
+  }
+
+  const metaByName = new Map<string, StemManifestEntry>(
+    (manifest?.stems ?? []).map((m) => [m.name, m]),
+  );
+
+  const stems: SeparatedStem[] = STEMS.flatMap((name) => {
     const entry = Object.entries(archive).find(([path]) =>
       new RegExp(`(?:^|/)${name}\\.(?:mp3|wav|m4a)$`, "i").test(path),
     );
-    return entry
-      ? [{
-          name,
-          blob: new Blob([entry[1]], {
-            type: entry[0].toLowerCase().endsWith(".wav") ? "audio/wav" : "audio/mpeg",
-          }),
-        }]
-      : [];
+    if (!entry) return [];
+    const meta = metaByName.get(name);
+    return [{
+      name,
+      blob: new Blob([entry[1]], {
+        type: entry[0].toLowerCase().endsWith(".wav") ? "audio/wav" : "audio/mpeg",
+      }),
+      ...(meta ? { prominencePct: meta.prominence_pct, confidence: meta.confidence } : {}),
+    }];
   });
+
+  // Sort by prominence descending when manifest provides percentages
+  if (manifest?.stems?.length) {
+    stems.sort((a, b) => (b.prominencePct ?? 0) - (a.prominencePct ?? 0));
+  }
+
+  return { stems, ...(manifest ? { manifest } : {}) };
 }

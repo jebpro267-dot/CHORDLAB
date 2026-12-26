@@ -4,6 +4,8 @@ import { Music2, Sparkles, Volume2, VolumeX } from "lucide-react";
 interface WelcomeScreenProps {
   onComplete: () => void;
   message?: string;
+  brandTitle?: string;
+  brandSubtitle?: string;
   autoPlayAudio?: boolean;
 }
 
@@ -81,6 +83,8 @@ function playMusicalTransitionChime(muted = false) {
 export function WelcomeScreen({
   onComplete,
   message = "Welcome to ChordLab",
+  brandTitle = "CHORDLAB",
+  brandSubtitle = "Harmonic Studio & Multi-Lingual Chord AI",
   autoPlayAudio = true,
 }: WelcomeScreenProps) {
   const [progress, setProgress] = useState(0);
@@ -180,13 +184,12 @@ export function WelcomeScreen({
         {/* Brand Name */}
         <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl">
           <span className="bg-gradient-to-r from-white via-primary-foreground to-primary bg-clip-text text-transparent">
-            CHORD
+            {brandTitle}
           </span>
-          <span className="text-primary">LAB</span>
         </h1>
 
         <p className="mt-2 text-xs font-medium tracking-widest uppercase text-muted-foreground sm:text-sm">
-          Harmonic Studio & Multi-Lingual Chord AI
+          {brandSubtitle}
         </p>
 
         {/* Animated Soundwave Frequency Bars */}

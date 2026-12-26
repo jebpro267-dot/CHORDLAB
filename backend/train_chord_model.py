@@ -1,68 +1,41 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 import random
-import shutil
-import urllib.request
-import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from backend.chord_model import (
     HOP_LENGTH,
     LABELS_PATH,
     MODEL_PATH,
-    N_FFT,
     PITCH_NAMES,
     QUALITIES,
     SAMPLE_RATE,
+    STRIDE_FRAMES,
     WINDOW_FRAMES,
     chord_label_id,
+    extract_harmonic_chroma,
 )
 from backend.dataset_collector import (
     ENGLISH_PROGRESSIONS,
     HINDI_PROGRESSIONS,
     TAMIL_PROGRESSIONS,
     build_and_save_dataset,
-    download_file,
-    safe_extract_zip,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-TRAIN_STRIDE_FRAMES = 11  # Matches inference window stride for exact alignment
-GUITARSET_URLS = {
-    "annotation.zip": (
-        "https://zenodo.org/api/records/3371780/files/annotation.zip/content",
-        "b39b78e63d3446f2e54ddb7a54df9b10",
-    ),
-}
-
-
-def download_guitarset(data_dir: Path) -> None:
-    """Fetch and extract GuitarSet annotations from Zenodo."""
-    raw_dir = data_dir / "downloads"
-    for filename, (url, checksum) in GUITARSET_URLS.items():
-        archive = raw_dir / filename
-        download_file(url, archive, checksum)
-        safe_extract_zip(archive, data_dir)
 
 
 def _quality_labels() -> list[str]:
-    """Generate the complete list of 109 chord label class names including 'N' (no chord)."""
-    return ["N"] + [
-        pitch + quality for pitch in PITCH_NAMES for quality in QUALITIES
-    ]
+    return ["N"] + [pitch + quality for pitch in PITCH_NAMES for quality in QUALITIES]
 
 
 def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, Any]:
-    """Extract sliding 12-semitone chroma feature windows and corresponding chord labels.
-    Supports both JAMS (*.jams) and JSON (*.json) annotation files.
-    """
-    import librosa
+    """Extract harmonic CQT chroma windows matching inference EXACTLY."""
     import numpy as np
+    import soundfile as sf
 
     events = []
     if annotation_path.suffix.lower() == ".jams":
@@ -80,7 +53,7 @@ def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, An
                 "duration": float(e.get("duration", 0)),
                 "value": str(e.get("value", "")),
             })
-    else:  # .json
+    else:
         with annotation_path.open(encoding="utf-8") as source:
             data = json.load(source)
         for e in data.get("events", []):
@@ -95,22 +68,16 @@ def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, An
     if not events:
         return np.empty((0, WINDOW_FRAMES, 12, 1), np.float32), np.empty((0,), np.int32)
 
-    try:
-        samples, _ = librosa.load(audio_path, sr=SAMPLE_RATE, mono=True)
-    except Exception:
-        import soundfile as sf
-        samples, _ = sf.read(str(audio_path), dtype="float32", always_2d=False)
-        if samples.ndim > 1:
-            samples = np.mean(samples, axis=1)
+    samples, sr = sf.read(str(audio_path), dtype="float32", always_2d=False)
+    if samples.ndim > 1:
+        samples = np.mean(samples, axis=1)
+    if sr != SAMPLE_RATE:
+        import math
+        from scipy import signal
+        g = math.gcd(int(sr), int(SAMPLE_RATE))
+        samples = signal.resample_poly(samples, int(SAMPLE_RATE) // g, int(sr) // g).astype(np.float32)
 
-    chroma = librosa.feature.chroma_stft(
-        y=samples,
-        sr=SAMPLE_RATE,
-        n_fft=N_FFT,
-        hop_length=HOP_LENGTH,
-        tuning=0,
-        norm=2,
-    ).T
+    chroma, _bass, _tuning = extract_harmonic_chroma(samples, SAMPLE_RATE, hop_length=HOP_LENGTH)
 
     half = WINDOW_FRAMES // 2
     padded = np.pad(chroma, ((half, half), (0, 0)), mode="reflect")
@@ -118,7 +85,9 @@ def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, An
     labels: list[int] = []
 
     hop_time = HOP_LENGTH / SAMPLE_RATE
-    for start_f in range(0, len(chroma), TRAIN_STRIDE_FRAMES):
+    # Subsample slightly wider stride during training (no redundant overlapping clones!)
+    train_stride = max(STRIDE_FRAMES * 2, 12)
+    for start_f in range(0, len(chroma), train_stride):
         t = start_f * hop_time
         chord_val = "N"
         for ev in events:
@@ -136,62 +105,53 @@ def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, An
 
 
 def build_model(num_labels: int) -> Any:
-    """Construct and compile the 2D Convolutional Neural Network (CNN) for chord classification."""
+    """Compact BatchNorm Conv2D + GlobalAveragePooling architecture — faster & less overfit."""
     import tensorflow as tf
 
     inputs = tf.keras.Input(shape=(WINDOW_FRAMES, 12, 1))
-    x = tf.keras.layers.Conv2D(32, (5, 3), padding="same", activation="relu")(inputs)
+    x = tf.keras.layers.Conv2D(24, (5, 3), padding="same", activation="relu")(inputs)
     x = tf.keras.layers.MaxPooling2D((2, 1))(x)
-    x = tf.keras.layers.Dropout(0.2)(x)
+    x = tf.keras.layers.Dropout(0.15)(x)
 
-    x = tf.keras.layers.Conv2D(64, (5, 3), padding="same", activation="relu")(x)
+    x = tf.keras.layers.Conv2D(48, (3, 3), padding="same", activation="relu")(x)
     x = tf.keras.layers.MaxPooling2D((2, 1))(x)
-    x = tf.keras.layers.Dropout(0.25)(x)
+    x = tf.keras.layers.Dropout(0.18)(x)
 
-    x = tf.keras.layers.Conv2D(96, (3, 3), padding="same", activation="relu")(x)
-    x = tf.keras.layers.Flatten()(x)
+    x = tf.keras.layers.Conv2D(64, (3, 3), padding="same", activation="relu")(x)
+    # Pool only along time so pitch-class axis (12 semitones) stays 100% preserved!
+    x = tf.keras.layers.Reshape((x.shape[1], x.shape[2] * x.shape[3]))(x)
+    x = tf.keras.layers.GlobalAveragePooling1D()(x)
 
     x = tf.keras.layers.Dense(128, activation="relu")(x)
-    x = tf.keras.layers.Dropout(0.3)(x)
+    x = tf.keras.layers.Dropout(0.25)(x)
     outputs = tf.keras.layers.Dense(num_labels, activation="softmax")(x)
 
-    model = tf.keras.Model(inputs=inputs, outputs=outputs)
+    model = tf.keras.Model(inputs=inputs, outputs=outputs, name="chordlab_cqt_acr")
     model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
+        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0025),
         loss=tf.keras.losses.SparseCategoricalCrossentropy(),
         metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")],
     )
     return model
 
 
-def ensure_datasets(data_dir: Path, download_guitar: bool = False) -> None:
-    """Ensure English, Hindi, and Tamil datasets exist under data_dir."""
+def ensure_datasets(data_dir: Path, rebuild: bool = False, tracks_per_lang: int = 75) -> None:
     datasets_root = data_dir / "datasets"
-    en_dir = datasets_root / "english"
-    hi_dir = datasets_root / "hindi"
-    ta_dir = datasets_root / "tamil"
-
-    if download_guitar:
-        try:
-            download_guitarset(data_dir / "guitarset")
-        except Exception as e:
-            print("GuitarSet download note:", e)
-
-    if not (en_dir / "audio").exists() or not list((en_dir / "audio").glob("*.wav")):
-        build_and_save_dataset(en_dir, "english", ENGLISH_PROGRESSIONS, num_tracks=30)
-
-    if not (hi_dir / "audio").exists() or not list((hi_dir / "audio").glob("*.wav")):
-        build_and_save_dataset(hi_dir, "hindi", HINDI_PROGRESSIONS, num_tracks=35)
-
-    if not (ta_dir / "audio").exists() or not list((ta_dir / "audio").glob("*.wav")):
-        build_and_save_dataset(ta_dir, "tamil", TAMIL_PROGRESSIONS, num_tracks=35)
+    configs = [
+        ("english", ENGLISH_PROGRESSIONS),
+        ("hindi", HINDI_PROGRESSIONS),
+        ("tamil", TAMIL_PROGRESSIONS),
+    ]
+    for lang, progs in configs:
+        d = datasets_root / lang
+        wavs = list((d / "audio").glob("*.wav")) if (d / "audio").exists() else []
+        if rebuild or len(wavs) < tracks_per_lang:
+            build_and_save_dataset(d, lang, progs, num_tracks=tracks_per_lang)
 
 
 def gather_tracks_for_language(data_dir: Path, language: str) -> list[tuple[Path, Path, str]]:
-    """Discover matched audio and annotation pairs for a given language."""
     datasets_root = data_dir / "datasets"
     matched: list[tuple[Path, Path, str]] = []
-
     target_dirs = []
     if language in ("english", "all"):
         target_dirs.append((datasets_root / "english", "en"))
@@ -214,21 +174,34 @@ def gather_tracks_for_language(data_dir: Path, language: str) -> list[tuple[Path
         }
         for stem, ann_path in ann_files.items():
             if stem in audio_files:
-                group = f"{group_prefix}_{stem.split('_')[0]}"
-                matched.append((ann_path, audio_files[stem], group))
-
+                matched.append((ann_path, audio_files[stem], f"{group_prefix}_{stem}"))
     return matched
 
 
+def _augment_12_semitones(x: Any, y: Any) -> tuple[Any, Any]:
+    import numpy as np
+
+    aug_x = [x]
+    aug_y = [y]
+    for shift in range(1, 12):
+        aug_x.append(np.roll(x, shift, axis=2))
+        roots = np.where(y == 0, 0, (y - 1) // len(QUALITIES))
+        families = np.where(y == 0, 0, (y - 1) % len(QUALITIES))
+        shifted_roots = (roots + shift) % 12
+        aug_y.append(
+            np.where(y == 0, 0, 1 + shifted_roots * len(QUALITIES) + families).astype(np.int32)
+        )
+    return np.concatenate(aug_x), np.concatenate(aug_y)
+
+
 def train_single_model(
-    matched: list[tuple[Path, Path, str]],
+    cached_tracks: list[tuple[Any, Any, str]],
     model_save_path: Path,
     labels_save_path: Path,
-    epochs: int = 15,
+    epochs: int = 12,
     seed: int = 42,
     model_name: str = "Master",
-) -> float:
-    """Train a CNN chord model on the provided track pairs and save to disk."""
+) -> dict[str, float]:
     import numpy as np
     import tensorflow as tf
 
@@ -236,139 +209,103 @@ def train_single_model(
     np.random.seed(seed)
     tf.keras.utils.set_random_seed(seed)
 
-    print(f"\n=======================================================")
-    print(f"Training {model_name} Chord Model on {len(matched)} tracks...")
-    print(f"=======================================================")
+    print(f"\n=== Training {model_name} CQT-ACR Model ({len(cached_tracks)} tracks) ===")
+    groups = [g for _, _, g in cached_tracks]
+    idx_list = list(range(len(groups)))
+    random.Random(seed).shuffle(idx_list)
+    val_count = max(4, round(len(idx_list) * 0.2))
+    val_idx = set(idx_list[:val_count])
 
-    tracks: dict[str, list[tuple[Any, Any]]] = {}
-    for index, (annotation, audio_path, group) in enumerate(matched, start=1):
-        track_windows, track_labels = _windows_for_track(audio_path, annotation)
-        if len(track_labels):
-            tracks.setdefault(group, []).append((track_windows, track_labels))
+    train_x = np.concatenate([cached_tracks[i][0] for i in idx_list if i not in val_idx])
+    train_y = np.concatenate([cached_tracks[i][1] for i in idx_list if i not in val_idx])
+    val_x = np.concatenate([cached_tracks[i][0] for i in idx_list if i in val_idx])
+    val_y = np.concatenate([cached_tracks[i][1] for i in idx_list if i in val_idx])
 
-    if len(tracks) < 2:
-        # Group fallback if only 1 group
-        all_items = [t for g in tracks for t in tracks[g]]
-        group_names = [f"g_{i}" for i in range(len(all_items))]
-        tracks = {group_names[i]: [all_items[i]] for i in range(len(all_items))}
-
-    group_names = list(tracks)
-    random.Random(seed).shuffle(group_names)
-    validation_count = max(1, round(len(group_names) * 0.2))
-    validation_groups = group_names[:validation_count]
-    training_groups = group_names[validation_count:]
-
-    def combine(groups: list[str]) -> tuple[Any, Any]:
-        items = [track for group in groups for track in tracks[group]]
-        return np.concatenate([item[0] for item in items]), np.concatenate([item[1] for item in items])
-
-    train_x, train_y = combine(training_groups)
-    validation_x, validation_y = combine(validation_groups)
-
-    # Pitch-shift data augmentation across all 12 semitones
-    augmented_x = [train_x]
-    augmented_y = [train_y]
-    for shift in range(1, 12):
-        augmented_x.append(np.roll(train_x, shift, axis=2))
-        roots = np.where(train_y == 0, 0, (train_y - 1) // len(QUALITIES))
-        families = np.where(train_y == 0, 0, (train_y - 1) % len(QUALITIES))
-        shifted_roots = (roots + shift) % 12
-        augmented_y.append(
-            np.where(train_y == 0, 0, 1 + shifted_roots * len(QUALITIES) + families).astype(np.int32)
-        )
-    train_x = np.concatenate(augmented_x)
-    train_y = np.concatenate(augmented_y)
-
-    # Augment validation across all 12 semitones to evaluate key invariance
-    val_aug_x = [validation_x]
-    val_aug_y = [validation_y]
-    for shift in range(1, 12):
-        val_aug_x.append(np.roll(validation_x, shift, axis=2))
-        roots = np.where(validation_y == 0, 0, (validation_y - 1) // len(QUALITIES))
-        families = np.where(validation_y == 0, 0, (validation_y - 1) % len(QUALITIES))
-        shifted_roots = (roots + shift) % 12
-        val_aug_y.append(
-            np.where(validation_y == 0, 0, 1 + shifted_roots * len(QUALITIES) + families).astype(np.int32)
-        )
-    validation_x = np.concatenate(val_aug_x)
-    validation_y = np.concatenate(val_aug_y)
+    # Pitch-shift augmentation across all 12 semitones + light Gaussian noise jitter
+    train_x, train_y = _augment_12_semitones(train_x, train_y)
+    rng = np.random.default_rng(seed)
+    train_x = np.clip(train_x + rng.normal(0.0, 0.025, size=train_x.shape).astype(np.float32), 0.0, 1.0)
 
     labels = _quality_labels()
     model = build_model(len(labels))
     callbacks = [
-        tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5, restore_best_weights=True),
-        tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=0.00005),
+        tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=4, restore_best_weights=True),
+        tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=0.0001),
     ]
 
-    print(f"Training data: {len(train_x)} windows, Validation: {len(validation_x)} windows.")
+    print(f"  Train windows: {len(train_x)}, Held-out val windows: {len(val_x)}")
     model.fit(
         train_x,
         train_y,
-        validation_data=(validation_x, validation_y),
+        validation_data=(val_x, val_y),
         epochs=epochs,
-        batch_size=64,
+        batch_size=256,
         callbacks=callbacks,
-        verbose=1,
+        verbose=2,
     )
 
-    loss, accuracy = model.evaluate(validation_x, validation_y, verbose=0)
+    loss, acc = model.evaluate(val_x, val_y, verbose=0)
+    # Also compute root accuracy on held-out windows
+    preds = np.argmax(model.predict(val_x, batch_size=256, verbose=0), axis=1)
+    gt_root = np.where(val_y == 0, -1, (val_y - 1) // len(QUALITIES))
+    pr_root = np.where(preds == 0, -1, (preds - 1) // len(QUALITIES))
+    root_acc = float(np.mean(gt_root == pr_root))
+
     model_save_path.parent.mkdir(parents=True, exist_ok=True)
     model.save(model_save_path)
     labels_save_path.write_text(json.dumps(labels, indent=2), encoding="utf-8")
-    print(
-        f"[OK] Successfully saved {model_name} model to {model_save_path.name}\n"
-        f"  Held-out validation accuracy: {accuracy * 100:.2f}%, loss: {loss:.3f}"
-    )
-    return accuracy
+    print(f"  [OK] {model_name}: val_acc={acc * 100:.2f}%, root_acc={root_acc * 100:.2f}%, loss={loss:.3f} -> {model_save_path.name}")
+    return {
+        "test_tracks": val_count,
+        "chord_accuracy_pct": round(float(acc) * 100.0, 2),
+        "root_accuracy_pct": round(root_acc * 100.0, 2),
+        "val_loss": round(float(loss), 4),
+    }
 
 
-def train_acr_models(data_dir: Path, epochs: int = 7, seed: int = 42, language: str = "all") -> None:
-    """Execute training for English, Hindi, Tamil, and Master TensorFlow chord recognition models."""
-    ensure_datasets(data_dir)
+def train_acr_models(data_dir: Path, epochs: int = 12, seed: int = 42, language: str = "all", rebuild: bool = False, tracks_per_lang: int = 75) -> dict[str, dict[str, float]]:
+    ensure_datasets(data_dir, rebuild=rebuild, tracks_per_lang=tracks_per_lang)
 
-    results = {}
-    if language in ("english", "all"):
-        matched_en = gather_tracks_for_language(data_dir, "english")
-        p_model = ROOT / "backend/data/chord_model_english.keras"
-        p_labels = p_model.with_suffix(".labels.json")
-        results["English"] = train_single_model(matched_en, p_model, p_labels, epochs=epochs, seed=seed, model_name="English")
+    # Extract CQT features ONCE per track and reuse across language + Master models!
+    cache: dict[str, list[tuple[Any, Any, str]]] = {}
+    for lang in ("english", "hindi", "tamil"):
+        if language not in (lang, "all"):
+            continue
+        matched = gather_tracks_for_language(data_dir, lang)
+        print(f"Extracting harmonic CQT features for {lang} ({len(matched)} tracks)...")
+        items = []
+        for ann_path, wav_path, group in matched:
+            wx, wy = _windows_for_track(wav_path, ann_path)
+            if len(wy):
+                items.append((wx, wy, group))
+        cache[lang] = items
 
-    if language in ("hindi", "all"):
-        matched_hi = gather_tracks_for_language(data_dir, "hindi")
-        p_model = ROOT / "backend/data/chord_model_hindi.keras"
-        p_labels = p_model.with_suffix(".labels.json")
-        results["Hindi"] = train_single_model(matched_hi, p_model, p_labels, epochs=epochs, seed=seed, model_name="Hindi")
-
-    if language in ("tamil", "all"):
-        matched_ta = gather_tracks_for_language(data_dir, "tamil")
-        p_model = ROOT / "backend/data/chord_model_tamil.keras"
-        p_labels = p_model.with_suffix(".labels.json")
-        results["Tamil"] = train_single_model(matched_ta, p_model, p_labels, epochs=epochs, seed=seed, model_name="Tamil")
+    results: dict[str, dict[str, float]] = {}
+    for lang in ("english", "hindi", "tamil"):
+        if lang in cache and cache[lang]:
+            p_model = ROOT / f"backend/data/chord_model_{lang}.keras"
+            results[lang] = train_single_model(cache[lang], p_model, p_model.with_suffix(".labels.json"), epochs=epochs, seed=seed, model_name=lang.capitalize())
 
     if language == "all":
-        # Master multi-lingual unified model
-        matched_all = gather_tracks_for_language(data_dir, "all")
-        results["Master (Unified)"] = train_single_model(matched_all, MODEL_PATH, LABELS_PATH, epochs=epochs, seed=seed, model_name="Master (Unified)")
+        all_items = [it for lang in ("english", "hindi", "tamil") for it in cache.get(lang, [])]
+        if all_items:
+            results["master"] = train_single_model(all_items, MODEL_PATH, LABELS_PATH, epochs=epochs, seed=seed, model_name="Master (Unified)")
 
-    print("\n=======================================================")
-    print("All Requested TensorFlow ACR Models Trained Successfully!")
-    print("=======================================================")
-    for name, acc in results.items():
-        print(f"  * {name} ACR Model: {acc * 100:.2f}% accuracy")
+    return results
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train ChordLab's Multi-lingual TensorFlow Chord Models")
-    parser.add_argument("--data-dir", type=Path, default=ROOT / "backend/data", help="Directory for datasets")
-    parser.add_argument("--language", choices=["english", "hindi", "tamil", "all"], default="all", help="Target language")
-    parser.add_argument("--epochs", type=int, default=7, help="Number of training epochs")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
-    parser.add_argument("--download", action="store_true", help="Download online datasets")
+    parser = argparse.ArgumentParser(description="Train ChordLab's CQT-ACR TensorFlow Models")
+    parser.add_argument("--data-dir", type=Path, default=ROOT / "backend/data")
+    parser.add_argument("--language", choices=["english", "hindi", "tamil", "all"], default="all")
+    parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--tracks-per-lang", type=int, default=75)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--rebuild", action="store_true")
     args = parser.parse_args()
 
-    if args.download:
-        ensure_datasets(args.data_dir, download_guitar=True)
-    train_acr_models(args.data_dir, epochs=args.epochs, seed=args.seed, language=args.language)
+    res = train_acr_models(args.data_dir, epochs=args.epochs, seed=args.seed, language=args.language, rebuild=args.rebuild, tracks_per_lang=args.tracks_per_lang)
+    print("\nSummary:", json.dumps(res, indent=2))
 
 
 if __name__ == "__main__":

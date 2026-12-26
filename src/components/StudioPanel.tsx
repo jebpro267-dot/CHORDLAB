@@ -7,6 +7,7 @@ import {
   Music2,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   SlidersHorizontal,
   Timer,
@@ -19,8 +20,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { getAudio, putAudio } from "@/lib/audio-store";
-import { startSeparation } from "@/lib/separate";
+import { deleteAudio, getAudio, putAudio } from "@/lib/audio-store";
+import { startSeparation, type StemManifest } from "@/lib/separate";
 import { STEMS, STEM_LABELS, StudioPlayer, type StemName, type TrackName } from "@/lib/studio";
 import type { Song } from "@/lib/storage";
 
@@ -29,14 +30,47 @@ export interface Marker {
   label: string;
 }
 
+const SUB_STEMS: StemName[] = [
+  "piano",
+  "acoustic_guitar",
+  "electric_guitar",
+  "flute",
+  "violin",
+  "ukulele",
+];
+
+function stemMetaKey(songId: string): string {
+  return `chordlab.stems.meta.${songId}`;
+}
+
+function readStemMeta(songId: string): StemManifest | null {
+  try {
+    const raw = localStorage.getItem(stemMetaKey(songId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StemManifest;
+    return parsed && Array.isArray(parsed.stems) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStemMeta(songId: string, manifest: StemManifest | undefined): void {
+  try {
+    if (manifest) {
+      localStorage.setItem(stemMetaKey(songId), JSON.stringify(manifest));
+    } else {
+      localStorage.removeItem(stemMetaKey(songId));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * Interactive practice studio panel component.
- * Provides multi-track audio playback, individual stem volume/muting,
+ * Provides multi-track audio playback, conditional per-instrument stem mixing,
  * real-time tempo stretching, pitch shifting, beat-synchronized metronome,
  * A-B section looping, and on-demand AI stem separation.
- *
- * @param props - Component props containing the song object.
- * @returns React JSX element rendering the practice studio.
  */
 export function StudioPanel({ song }: { song: Song }) {
   const playerRef = useRef<StudioPlayer | null>(null);
@@ -51,6 +85,7 @@ export function StudioPanel({ song }: { song: Song }) {
   const [loopA, setLoopA] = useState<number | null>(null);
   const [tracks, setTracks] = useState<TrackName[]>([]);
   const [mix, setMix] = useState<Record<string, { volume: number; muted: boolean }>>({});
+  const [stemMeta, setStemMeta] = useState<StemManifest | null>(null);
   const [separating, setSeparating] = useState(false);
   const [sepStage, setSepStage] = useState("");
 
@@ -72,6 +107,14 @@ export function StudioPanel({ song }: { song: Song }) {
     return out.slice(0, 24);
   }, [song]);
 
+  const prominenceByName = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of stemMeta?.stems ?? []) {
+      map.set(s.name, s.prominence_pct);
+    }
+    return map;
+  }, [stemMeta]);
+
   useEffect(() => {
     let cancelled = false;
     const player = new StudioPlayer();
@@ -92,6 +135,7 @@ export function StudioPanel({ song }: { song: Song }) {
     window.addEventListener("chordlab:pause-studio", handlePauseStudio);
 
     void (async () => {
+      const savedMeta = readStemMeta(song.id);
       const loaded: TrackName[] = [];
       const full = await getAudio(song.id);
       if (full) {
@@ -108,35 +152,33 @@ export function StudioPanel({ song }: { song: Song }) {
         }
       }
 
-      // Check if detailed instrument sub-stems are present
-      const subStemNames: StemName[] = [
-        "piano",
-        "acoustic_guitar",
-        "electric_guitar",
-        "flute",
-        "violin",
-        "ukulele",
-      ];
-      const hasSubStems = subStemNames.some((s) => availableStems.has(s));
+      // Only apply legacy duplicate suppression when an old pre-manifest run saved
+      // both bass + bass_guitar or other + sub-stems simultaneously.
+      const hasSubStems = SUB_STEMS.some((s) => availableStems.has(s));
+      const hasBothBass = availableStems.has("bass") && availableStems.has("bass_guitar");
 
-      for (const [stem, blob] of availableStems.entries()) {
-        // Prevent duplicate overlapping playback: if detailed sub-stems are present,
-        // do not load the container "other" or redundant "bass" into simultaneous playback
-        if (hasSubStems && (stem === "other" || stem === "bass")) {
-          continue;
-        }
-        if (!hasSubStems && stem === "bass_guitar" && availableStems.has("bass")) {
-          continue;
-        }
+      const orderedNames: StemName[] = savedMeta?.detected_stems?.length
+        ? [
+            ...savedMeta.detected_stems.filter((s) => availableStems.has(s)),
+            ...[...availableStems.keys()].filter((s) => !savedMeta.detected_stems.includes(s)),
+          ]
+        : [...availableStems.keys()];
+
+      for (const stem of orderedNames) {
+        const blob = availableStems.get(stem);
+        if (!blob) continue;
+        if (hasSubStems && stem === "other") continue;
+        if (hasBothBass && stem === "bass" && hasSubStems) continue;
+        if (hasBothBass && stem === "bass_guitar" && !hasSubStems) continue;
         await player.load(stem, blob);
         loaded.push(stem);
       }
 
       if (cancelled) return;
-      // With stems available the original full track is strictly muted so the mix is the isolated stems.
       if (loaded.length > 1) {
         player.setMuted("full", true);
       }
+      setStemMeta(savedMeta);
       setTracks(loaded);
       setMix(
         Object.fromEntries(
@@ -154,7 +196,6 @@ export function StudioPanel({ song }: { song: Song }) {
     };
   }, [song.id, song.analysis.beats, song.analysis.timeSignature]);
 
-  /** Toggles between playback and paused states. */
   function toggle() {
     const p = playerRef.current;
     if (!p) return;
@@ -162,71 +203,68 @@ export function StudioPanel({ song }: { song: Song }) {
       p.pause();
       setPlaying(false);
     } else {
-      // Pause any running top-level single audio player
       window.dispatchEvent(new CustomEvent("chordlab:pause-main-audio"));
       void p.play();
       setPlaying(true);
     }
   }
 
-  /**
-   * Seeks player transport to a specific timestamp in seconds.
-   *
-   * @param t - Target time position in seconds.
-   */
   function seek(t: number) {
     playerRef.current?.seek(t);
     setPosition(t);
   }
 
-  /**
-   * Initiates Demucs AI stem separation by uploading the full audio track to the backend,
-   * unzipping stems into local IndexedDB storage, and mounting stems into the studio mixer.
-   */
   async function separate() {
     const blob = await getAudio(song.id);
     if (!blob) {
       toast.error("The audio for this song isn't saved on this device");
       return;
     }
+    const player = playerRef.current;
+    if (player?.playing) {
+      player.pause();
+      setPlaying(false);
+    }
     setSeparating(true);
-    setSepStage("Uploading");
+    setSepStage("Uploading & detecting instruments…");
     try {
-      setSepStage("Separating (this can take a few minutes)");
-      const separated = await startSeparation(blob);
-      const player = playerRef.current;
-      const loaded: TrackName[] = ["full"];
+      setSepStage("Separating only detected instruments (this can take a minute)…");
+      const { stems: separated, manifest } = await startSeparation(blob);
+
+      // Remove any previously saved stems so re-separating never keeps stale ghost tracks
+      await Promise.all(STEMS.map((s) => deleteAudio(`${song.id}::${s}`)));
+      player?.clearStems();
+
+      const loaded: TrackName[] = [];
+      const fullBlob = await getAudio(song.id);
+      if (fullBlob) loaded.push("full");
 
       for (const { name, blob: stemBlob } of separated) {
         await putAudio(`${song.id}::${name}`, stemBlob);
-      }
-
-      const separatedMap = new Map(separated.map((s) => [s.name, s.blob]));
-      const subStemNames: StemName[] = [
-        "piano",
-        "acoustic_guitar",
-        "electric_guitar",
-        "flute",
-        "violin",
-        "ukulele",
-      ];
-      const hasSubStems = subStemNames.some((s) => separatedMap.has(s));
-
-      for (const [name, stemBlob] of separatedMap.entries()) {
-        if (hasSubStems && (name === "other" || name === "bass")) {
-          continue;
-        }
-        if (!hasSubStems && name === "bass_guitar" && separatedMap.has("bass")) {
-          continue;
-        }
         await player?.load(name, stemBlob);
         loaded.push(name);
       }
 
-      player?.setMuted("full", true);
+      saveStemMeta(song.id, manifest);
+      setStemMeta(manifest ?? null);
+
+      if (separated.length > 0) {
+        player?.setMuted("full", true);
+      } else {
+        player?.setMuted("full", false);
+      }
       setTracks(loaded);
-      setMix(Object.fromEntries(loaded.map((n) => [n, { volume: 1, muted: n === "full" }])));
-      toast.success("Tracks separated");
+      setMix(
+        Object.fromEntries(
+          loaded.map((n) => [n, { volume: 1, muted: n === "full" && separated.length > 0 }]),
+        ),
+      );
+      if (separated.length > 0) {
+        const names = separated.map((s) => STEM_LABELS[s.name]).join(", ");
+        toast.success(`Detected ${separated.length} instrument${separated.length !== 1 ? "s" : ""}: ${names}`);
+      } else {
+        toast.info("No distinct active instruments detected above the silence floor.");
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Separation failed");
     } finally {
@@ -235,7 +273,8 @@ export function StudioPanel({ song }: { song: Song }) {
     }
   }
 
-  const hasStems = tracks.some((t) => t !== "full");
+  const detectedStemCount = tracks.filter((t) => t !== "full").length;
+  const hasStems = detectedStemCount > 0;
 
   return (
     <div className="panel mt-4 space-y-5 p-4">
@@ -402,25 +441,40 @@ export function StudioPanel({ song }: { song: Song }) {
 
           {/* Mixer */}
           <div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-2 text-sm">
                 <Headphones className="size-4 text-muted-foreground" /> Tracks
               </span>
-              {!hasStems && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={separating}
-                  onClick={() => void separate()}
-                >
-                  {separating ? <Loader2 className="size-4 animate-spin" /> : null}
-                  {separating ? "Separating…" : "Separate vocals & instruments"}
-                </Button>
-              )}
+              <Button
+                size="sm"
+                variant={hasStems ? "outline" : "secondary"}
+                disabled={separating}
+                onClick={() => void separate()}
+              >
+                {separating ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : hasStems ? (
+                  <RefreshCw className="size-3.5" />
+                ) : null}
+                {separating
+                  ? "Separating…"
+                  : hasStems
+                    ? "Re-separate"
+                    : "Separate vocals & instruments"}
+              </Button>
             </div>
             {separating && <p className="mt-1 text-xs text-muted-foreground">{sepStage}</p>}
-            <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
-              <span>{tracks.length} active stem{tracks.length !== 1 ? "s" : ""}</span>
+            <div className="mt-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                {hasStems
+                  ? `${detectedStemCount} instrument${detectedStemCount !== 1 ? "s" : ""} detected`
+                  : "Original track only"}
+                {hasStems && stemMeta?.engine && (
+                  <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide">
+                    {stemMeta.engine === "demucs" ? "Demucs" : "DSP"}
+                  </span>
+                )}
+              </span>
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -464,6 +518,7 @@ export function StudioPanel({ song }: { song: Song }) {
                 const isSolo =
                   !state.muted &&
                   tracks.filter((t) => t !== name).every((t) => mix[t]?.muted === true);
+                const promPct = name === "full" ? undefined : prominenceByName.get(name);
 
                 return (
                   <div
@@ -506,7 +561,6 @@ export function StudioPanel({ song }: { song: Song }) {
                       onClick={() => {
                         const p = playerRef.current;
                         if (isSolo) {
-                          // Unsolo: unmute all
                           for (const t of tracks) p?.setMuted(t, false);
                           setMix((m) =>
                             Object.fromEntries(
@@ -514,7 +568,6 @@ export function StudioPanel({ song }: { song: Song }) {
                             ),
                           );
                         } else {
-                          // Solo this track: mute all others
                           for (const t of tracks) p?.setMuted(t, t !== name);
                           setMix((m) =>
                             Object.fromEntries(
@@ -527,7 +580,14 @@ export function StudioPanel({ song }: { song: Song }) {
                       S
                     </button>
 
-                    <span className="w-24 truncate text-xs font-medium">{STEM_LABELS[name]}</span>
+                    <div className="flex w-28 min-w-0 flex-col">
+                      <span className="truncate text-xs font-medium">{STEM_LABELS[name]}</span>
+                      {promPct !== undefined && (
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {Math.round(promPct)}% mix
+                        </span>
+                      )}
+                    </div>
 
                     <Slider
                       className="flex-1"
@@ -561,12 +621,6 @@ export function StudioPanel({ song }: { song: Song }) {
   );
 }
 
-/**
- * Helper row layout component displaying an icon, title, optional value badge, and control slot.
- *
- * @param props - Row properties.
- * @returns React JSX element rendering the formatted control row.
- */
 function Row({
   icon,
   label,
@@ -589,12 +643,6 @@ function Row({
   );
 }
 
-/**
- * Formats seconds into a standard `mm:ss` digital clock string.
- *
- * @param s - Duration in seconds.
- * @returns Formatted minute:second string.
- */
 function fmt(s: number) {
   const m = Math.floor(s / 60);
   const r = Math.floor(s % 60);

@@ -1559,3 +1559,86 @@ export function detectPitch(buf: Float32Array, sampleRate: number): number | nul
   const t = a ? maxpos - bb / (2 * a) : maxpos;
   return sampleRate / t;
 }
+
+
+/**
+ * YIN-based pitch detector with Cumulative Mean Normalized Difference Function
+ * (CMNDF) and parabolic interpolation. Eliminates the octave-jumping artifacts
+ * of plain autocorrelation on low guitar/bass strings and reports pitch clarity.
+ */
+export function detectPitchDetailed(
+  buf: Float32Array,
+  sampleRate: number,
+  minFreq = 38,
+  maxFreq = 1200,
+): { frequency: number; clarity: number } | null {
+  const size = buf.length;
+  let rms = 0;
+  for (let i = 0; i < size; i++) {
+    const v = buf[i]!;
+    rms += v * v;
+  }
+  rms = Math.sqrt(rms / size);
+  if (rms < 0.006) return null;
+
+  const minTau = Math.max(2, Math.floor(sampleRate / maxFreq));
+  const maxTau = Math.min(Math.floor(size / 2) - 1, Math.floor(sampleRate / minFreq));
+  if (maxTau <= minTau + 2) return null;
+
+  const yinLen = maxTau + 2;
+  const diff = new Float32Array(yinLen);
+  const windowSize = size - yinLen;
+  if (windowSize < 256) return null;
+
+  for (let tau = 1; tau < yinLen; tau++) {
+    let sum = 0;
+    for (let i = 0; i < windowSize; i++) {
+      const d = buf[i]! - buf[i + tau]!;
+      sum += d * d;
+    }
+    diff[tau] = sum;
+  }
+
+  const cmndf = new Float32Array(yinLen);
+  cmndf[0] = 1;
+  let runningSum = 0;
+  for (let tau = 1; tau < yinLen; tau++) {
+    runningSum += diff[tau]!;
+    cmndf[tau] = runningSum > 0 ? (diff[tau]! * tau) / runningSum : 1;
+  }
+
+  const threshold = 0.16;
+  let tauEstimate = -1;
+  for (let tau = minTau; tau < maxTau; tau++) {
+    if (cmndf[tau]! < threshold) {
+      while (tau + 1 < maxTau && cmndf[tau + 1]! < cmndf[tau]!) {
+        tau++;
+      }
+      tauEstimate = tau;
+      break;
+    }
+  }
+
+  if (tauEstimate === -1) {
+    let bestVal = 1;
+    for (let tau = minTau; tau < maxTau; tau++) {
+      if (cmndf[tau]! < bestVal) {
+        bestVal = cmndf[tau]!;
+        tauEstimate = tau;
+      }
+    }
+    if (tauEstimate === -1 || bestVal > 0.35) return null;
+  }
+
+  const x0 = tauEstimate > 1 ? cmndf[tauEstimate - 1]! : cmndf[tauEstimate]!;
+  const x1 = cmndf[tauEstimate]!;
+  const x2 = tauEstimate + 1 < yinLen ? cmndf[tauEstimate + 1]! : cmndf[tauEstimate]!;
+  const denom = 2 * (2 * x1 - x2 - x0);
+  const betterTau = denom !== 0 ? tauEstimate + (x2 - x0) / denom : tauEstimate;
+  if (!Number.isFinite(betterTau) || betterTau <= 0) return null;
+
+  const frequency = sampleRate / betterTau;
+  const clarity = Math.max(0, Math.min(1, 1 - cmndf[tauEstimate]!));
+  if (frequency < minFreq || frequency > maxFreq) return null;
+  return { frequency, clarity };
+}

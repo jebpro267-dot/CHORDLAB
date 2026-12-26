@@ -218,12 +218,22 @@ def get_chord_notes(root: int, quality: str) -> list[int]:
     return [(root + iv) % 12 for iv in intervals]
 
 
-def synthesize_chord_audio(chord_events: list[tuple[str, float]], sample_rate: int = SAMPLE_RATE, timbre: str = "acoustic") -> tuple[Any, list[dict]]:
-    """Synthesize high-fidelity audio waveform with harmonic overtones, bass foundation, and envelopes.
-    
-    Timbre options: 'acoustic' (guitar/folk), 'piano' (balanced keys), 'indian_drone' (harmonium/tanpura/sitar harmonic rich), 'carnatic' (veena/violin/strings).
+def synthesize_chord_audio(
+    chord_events: list[tuple[str, float]],
+    sample_rate: int = SAMPLE_RATE,
+    timbre: str = "acoustic",
+    rng: Any = None,
+    add_drums: bool = False,
+    add_melody: bool = False,
+    detune_cents: float = 0.0,
+) -> tuple[Any, list[dict]]:
+    """Synthesize realistic polyphonic chord audio with diverse timbres, inversions,
+    percussion bursts, non-chord melody/vocal passing tones, and tuning jitter.
     """
     import numpy as np
+
+    if rng is None:
+        rng = np.random.default_rng()
 
     total_duration = sum(dur for _, dur in chord_events)
     total_samples = int(total_duration * sample_rate)
@@ -232,8 +242,9 @@ def synthesize_chord_audio(chord_events: list[tuple[str, float]], sample_rate: i
     current_sample = 0
     ground_truth = []
     current_time = 0.0
+    detune_mult = 2.0 ** (detune_cents / 1200.0)
 
-    for chord_name, duration in chord_events:
+    for ev_idx, (chord_name, duration) in enumerate(chord_events):
         seg_samples = int(duration * sample_rate)
         if seg_samples <= 0:
             continue
@@ -244,48 +255,112 @@ def synthesize_chord_audio(chord_events: list[tuple[str, float]], sample_rate: i
         seg_audio = np.zeros(seg_samples, dtype=np.float32)
 
         if chord_name != "N":
-            # Bass fundamental in octave 2 (MIDI 36 - 47)
-            bass_midi = 36 + root
-            bass_freq = 440.0 * (2.0 ** ((bass_midi - 69) / 12.0))
-            seg_audio += 0.45 * np.sin(2 * np.pi * bass_freq * seg_time)
-            seg_audio += 0.25 * np.sin(2 * np.pi * (bass_freq * 2) * seg_time)
-            seg_audio += 0.12 * np.sin(2 * np.pi * (bass_freq * 3) * seg_time)
+            # Mix root position with occasional 1st/2nd inversion bass note
+            inv_roll = float(rng.random())
+            bass_pc = root
+            if inv_roll > 0.80 and len(chord_chroma) >= 3:
+                bass_pc = chord_chroma[1]
+            elif inv_roll > 0.68 and len(chord_chroma) >= 3:
+                bass_pc = chord_chroma[2]
 
-            # Chord voices in octave 3 & 4
+            bass_midi = 36 + bass_pc
+            bass_freq = 440.0 * (2.0 ** ((bass_midi - 69) / 12.0)) * detune_mult
+            bass_env = np.exp(-0.9 * seg_time) * (1.0 - np.exp(-90 * seg_time))
+            seg_audio += (0.42 + 0.12 * float(rng.random())) * bass_env * np.sin(2 * np.pi * bass_freq * seg_time)
+            seg_audio += 0.22 * bass_env * np.sin(2 * np.pi * (bass_freq * 2) * seg_time)
+            seg_audio += 0.10 * bass_env * np.sin(2 * np.pi * (bass_freq * 3) * seg_time)
+
+            # Chord voices across octaves 3 & 4 (with random voicing dropout for realism)
             for octave in (3, 4):
-                for pc in chord_chroma:
+                for pc_i, pc in enumerate(chord_chroma):
+                    if octave == 4 and len(chord_chroma) >= 3 and float(rng.random()) < 0.20:
+                        continue
                     midi_note = 12 * (octave + 1) + pc
-                    freq = 440.0 * (2.0 ** ((midi_note - 69) / 12.0))
-                    # Strum micro-delay
-                    phase_offset = (pc * 0.015) % 0.05
+                    freq = 440.0 * (2.0 ** ((midi_note - 69) / 12.0)) * detune_mult
+                    phase_offset = (pc_i * 0.018) % 0.06
                     t_shifted = np.maximum(0.0, seg_time - phase_offset)
-                    
+                    gain = float(rng.uniform(0.16, 0.26))
+
                     if timbre == "acoustic":
-                        # Fast attack, natural exponential decay + harmonics
-                        env = np.exp(-1.8 * t_shifted) * (1.0 - np.exp(-100 * t_shifted))
-                        seg_audio += 0.22 * env * np.sin(2 * np.pi * freq * t_shifted)
-                        seg_audio += 0.11 * env * np.sin(2 * np.pi * (freq * 2) * t_shifted)
-                        seg_audio += 0.05 * env * np.sin(2 * np.pi * (freq * 3) * t_shifted)
+                        # Strummed acoustic guitar with re-pluck pulses on long chords
+                        env = np.exp(-1.9 * t_shifted) * (1.0 - np.exp(-110 * t_shifted))
+                        if duration >= 1.5:
+                            half_s = duration * 0.5
+                            t2 = np.maximum(0.0, seg_time - half_s)
+                            env = env + 0.65 * (seg_time >= half_s) * np.exp(-2.2 * t2) * (1.0 - np.exp(-90 * t2))
+                        voice = (
+                            np.sin(2 * np.pi * freq * t_shifted)
+                            + 0.48 * np.sin(2 * np.pi * (freq * 2) * t_shifted)
+                            + 0.22 * np.sin(2 * np.pi * (freq * 3) * t_shifted)
+                            + 0.09 * np.sin(2 * np.pi * (freq * 4) * t_shifted)
+                        )
+                        seg_audio += gain * env * voice
+                    elif timbre == "electric":
+                        env = np.exp(-0.7 * t_shifted) * (1.0 - np.exp(-130 * t_shifted))
+                        raw_v = (
+                            np.sin(2 * np.pi * freq * t_shifted)
+                            + 0.55 * np.sin(2 * np.pi * (freq * 2) * t_shifted)
+                            + 0.25 * np.sin(2 * np.pi * (freq * 3) * t_shifted)
+                        )
+                        seg_audio += gain * 0.85 * env * np.tanh(raw_v * 2.4)
                     elif timbre in ("indian_drone", "carnatic"):
-                        # Rich sustained harmonics + slight vibrato/gamaka
-                        vibrato = 0.008 * np.sin(2 * np.pi * 5.5 * seg_time)
+                        vibrato = 0.007 * np.sin(2 * np.pi * float(rng.uniform(4.8, 6.2)) * seg_time)
                         env = np.ones_like(seg_time)
-                        attack_s = int(0.06 * sample_rate)
-                        release_s = int(0.08 * sample_rate)
+                        attack_s = int(0.05 * sample_rate)
+                        release_s = int(0.07 * sample_rate)
                         if seg_samples > attack_s + release_s:
                             env[:attack_s] = np.linspace(0, 1, attack_s)
                             env[-release_s:] = np.linspace(1, 0, release_s)
-                        seg_audio += 0.25 * env * np.sin(2 * np.pi * freq * (1 + vibrato) * seg_time)
-                        seg_audio += 0.15 * env * np.sin(2 * np.pi * (freq * 2) * (1 + vibrato) * seg_time)
-                        seg_audio += 0.08 * env * np.sin(2 * np.pi * (freq * 3) * seg_time)
-                        seg_audio += 0.04 * env * np.sin(2 * np.pi * (freq * 4) * seg_time)
-                    else:  # piano
-                        env = np.exp(-1.2 * t_shifted) * (1.0 - np.exp(-80 * t_shifted))
-                        seg_audio += 0.25 * env * np.sin(2 * np.pi * freq * t_shifted)
-                        seg_audio += 0.10 * env * np.sin(2 * np.pi * (freq * 2) * t_shifted)
+                        seg_audio += gain * env * (
+                            np.sin(2 * np.pi * freq * (1 + vibrato) * seg_time)
+                            + 0.55 * np.sin(2 * np.pi * (freq * 2) * (1 + vibrato) * seg_time)
+                            + 0.28 * np.sin(2 * np.pi * (freq * 3) * seg_time)
+                            + 0.14 * np.sin(2 * np.pi * (freq * 4) * seg_time)
+                        )
+                    else:  # piano / pad
+                        env = np.exp(-1.15 * t_shifted) * (1.0 - np.exp(-85 * t_shifted))
+                        seg_audio += gain * env * (
+                            np.sin(2 * np.pi * freq * t_shifted)
+                            + 0.42 * np.sin(2 * np.pi * (freq * 2.002) * t_shifted)
+                            + 0.18 * np.sin(2 * np.pi * (freq * 3.005) * t_shifted)
+                        )
 
-        # Subtle acoustic room noise floor
-        seg_audio += 0.002 * (np.random.rand(seg_samples).astype(np.float32) - 0.5)
+            # Real-world vocal/melody interference (chord tones + occasional passing tone)
+            if add_melody and duration >= 0.6:
+                n_notes = max(2, int(duration * 2.2))
+                step = seg_samples // n_notes
+                for ni in range(n_notes):
+                    s0 = ni * step
+                    s1 = min(seg_samples, s0 + step)
+                    nt = np.linspace(0, (s1 - s0) / sample_rate, s1 - s0, endpoint=False, dtype=np.float32)
+                    if float(rng.random()) < 0.72:
+                        m_pc = chord_chroma[int(rng.integers(0, len(chord_chroma)))]
+                    else:
+                        m_pc = (root + int(rng.choice([2, 5, 9, 11]))) % 12
+                    m_freq = 440.0 * (2.0 ** ((72 + m_pc - 69) / 12.0)) * detune_mult
+                    m_env = np.maximum(0.0, np.sin(np.pi * np.linspace(0, 1, s1 - s0, dtype=np.float32))) ** 0.6
+                    vib = 0.01 * np.sin(2 * np.pi * 5.4 * nt)
+                    seg_audio[s0:s1] += 0.16 * m_env * np.sin(2 * np.pi * m_freq * (1 + vib) * nt)
+
+            # Real-world percussion bursts (kick/snare/hi-hat transients)
+            if add_drums:
+                hit_period = 0.5
+                for ht in np.arange(0.0, duration, hit_period):
+                    hs = int(ht * sample_rate)
+                    hlen = min(int(0.11 * sample_rate), seg_samples - hs)
+                    if hlen <= 0:
+                        continue
+                    dt = np.linspace(0, hlen / sample_rate, hlen, endpoint=False, dtype=np.float32)
+                    # Kick thump
+                    seg_audio[hs : hs + hlen] += 0.25 * np.sin(2 * np.pi * (110 * np.exp(-26 * dt) + 48) * dt) * np.exp(-20 * dt)
+                    # Hi-hat / snare noise on off-beats
+                    if int(round(ht / hit_period)) % 2 == 1:
+                        noise = rng.normal(0, 1, hlen).astype(np.float32)
+                        seg_audio[hs : hs + hlen] += 0.14 * noise * np.exp(-32 * dt)
+
+        # Realistic room & mix noise floor
+        noise_amp = float(rng.uniform(0.004, 0.028))
+        seg_audio += noise_amp * rng.normal(0, 1, seg_samples).astype(np.float32)
 
         end_idx = min(total_samples, current_sample + seg_samples)
         waveform[current_sample:end_idx] += seg_audio[: end_idx - current_sample]
@@ -300,8 +375,7 @@ def synthesize_chord_audio(chord_events: list[tuple[str, float]], sample_rate: i
         current_sample += seg_samples
         current_time += duration
 
-    # Normalize waveform
-    max_amp = np.max(np.abs(waveform)) + 1e-9
+    max_amp = float(np.max(np.abs(waveform)) + 1e-9)
     if max_amp > 0:
         waveform = (waveform / max_amp) * 0.92
 
@@ -319,44 +393,77 @@ def build_and_save_dataset(
     output_dir: Path,
     language: str,
     progressions: list[list[tuple[str, float]]],
-    num_tracks: int = 40,
+    num_tracks: int = 75,
 ) -> int:
-    """Build a comprehensive dataset with audio recordings and chord ground-truth annotations."""
-    import soundfile as sf
+    """Build a diverse, realistic multi-timbre dataset with audio and ground-truth chord annotations."""
+    import numpy as np
 
     output_dir.mkdir(parents=True, exist_ok=True)
     audio_dir = output_dir / "audio"
     annot_dir = output_dir / "annotations"
+    # Clean older synthetic tracks so newly trained models see uniform rich distribution
+    for old_f in audio_dir.glob("*.wav"):
+        old_f.unlink(missing_ok=True)
+    for old_f in annot_dir.glob("*.json"):
+        old_f.unlink(missing_ok=True)
     audio_dir.mkdir(parents=True, exist_ok=True)
     annot_dir.mkdir(parents=True, exist_ok=True)
 
-    timbre = "carnatic" if language == "tamil" else ("indian_drone" if language == "hindi" else "acoustic")
+    rng = np.random.default_rng(100 + {"english": 1, "hindi": 2, "tamil": 3}.get(language, 0))
+    lang_timbres = {
+        "english": ["acoustic", "piano", "electric", "piano", "acoustic"],
+        "hindi": ["indian_drone", "acoustic", "piano", "carnatic", "electric"],
+        "tamil": ["carnatic", "indian_drone", "acoustic", "piano", "electric"],
+    }.get(language, ["acoustic", "piano", "electric"])
+
+    all_qualities = ["", "m", "7", "maj7", "m7", "dim", "aug", "sus2", "sus4"]
     created_count = 0
 
-    print(f"Building {language.capitalize()} chord dataset ({num_tracks} tracks)...")
+    print(f"Building diverse {language.capitalize()} chord dataset ({num_tracks} tracks)...")
 
-    # Cycle through progressions with key transpositions and tempo variations
     for idx in range(num_tracks):
-        base_prog = progressions[idx % len(progressions)]
-        semitone_shift = (idx * 5) % 12  # Circle of fifths transpositions
-        tempo_factor = 0.85 + 0.35 * ((idx * 7) % 10) / 10.0  # 0.85x to 1.20x duration
+        timbre = lang_timbres[idx % len(lang_timbres)]
+        semitone_shift = int((idx * 5) % 12)
+        tempo_factor = float(rng.uniform(0.75, 1.35))
+        detune_cents = float(rng.uniform(-32.0, 32.0))
+        add_drums = bool(idx % 2 == 0 or idx >= num_tracks * 0.7)
+        add_melody = bool(idx % 3 != 0)
 
         transposed_events: list[tuple[str, float]] = []
-        for chord_name, dur in base_prog:
-            scaled_dur = round(dur / tempo_factor, 2)
-            if chord_name == "N":
-                transposed_events.append(("N", scaled_dur))
-                continue
-            r, q = parse_chord_symbol(chord_name)
-            shifted_root = (r + semitone_shift) % 12
-            new_name = PITCH_NAMES[shifted_root] + q
-            transposed_events.append((new_name, scaled_dur))
+        # Mix curated language progressions (~70%) with randomized chord sequences (~30%)
+        # so the CNN learns chord acoustics rather than memorizing 13 fixed progressions
+        if idx % 3 == 2:
+            n_chords = int(rng.integers(4, 7))
+            for _ in range(n_chords):
+                r = int(rng.integers(0, 12))
+                q = str(rng.choice(all_qualities, p=[0.30, 0.28, 0.10, 0.08, 0.10, 0.04, 0.02, 0.04, 0.04]))
+                dur = round(float(rng.uniform(1.3, 2.8)) / tempo_factor, 2)
+                transposed_events.append((PITCH_NAMES[r] + q, dur))
+        else:
+            base_prog = progressions[idx % len(progressions)]
+            for chord_name, dur in base_prog:
+                scaled_dur = round(dur / tempo_factor, 2)
+                if chord_name == "N":
+                    transposed_events.append(("N", scaled_dur))
+                    continue
+                r, q = parse_chord_symbol(chord_name)
+                shifted_root = (r + semitone_shift) % 12
+                transposed_events.append((PITCH_NAMES[shifted_root] + q, scaled_dur))
 
-        # Repeat progression 2 or 3 times to make a complete song track
-        repeats = 3 if len(transposed_events) <= 4 else 2
+        repeats = 2
         full_events = transposed_events * repeats
+        if idx % 5 == 0:
+            full_events = [("N", 0.6)] + full_events
 
-        waveform, gt = synthesize_chord_audio(full_events, sample_rate=SAMPLE_RATE, timbre=timbre)
+        waveform, gt = synthesize_chord_audio(
+            full_events,
+            sample_rate=SAMPLE_RATE,
+            timbre=timbre,
+            rng=rng,
+            add_drums=add_drums,
+            add_melody=add_melody,
+            detune_cents=detune_cents,
+        )
 
         track_id = f"{language}_track_{idx+1:03d}"
         wav_path = audio_dir / f"{track_id}.wav"
@@ -366,12 +473,16 @@ def build_and_save_dataset(
         json_path.write_text(json.dumps({
             "track_id": track_id,
             "language": language,
+            "timbre": timbre,
+            "has_drums": add_drums,
+            "has_melody": add_melody,
+            "detune_cents": round(detune_cents, 1),
             "duration": gt[-1]["end"] if gt else 0.0,
             "events": gt,
         }, indent=2), encoding="utf-8")
 
         created_count += 1
-        if (idx + 1) % 10 == 0 or idx == num_tracks - 1:
+        if (idx + 1) % 25 == 0 or idx == num_tracks - 1:
             print(f"  [{language}] Created {idx+1}/{num_tracks} tracks")
 
     return created_count

@@ -1,25 +1,28 @@
 import { Link } from "@tanstack/react-router";
 import { Library, LayoutGrid, Disc3, Settings } from "lucide-react";
 
+import { useAppSettings } from "@/lib/app-settings";
+
 const navItems = [
-  { to: "/", label: "Library", Icon: Library },
-  { to: "/chords", label: "Chords", Icon: LayoutGrid },
-  { to: "/create", label: "Create Music", Icon: Disc3 },
-  { to: "/settings", label: "Settings", Icon: Settings },
+  { to: "/", label: "Library", Icon: Library, navKey: "library" as const },
+  { to: "/chords", label: "Chords", Icon: LayoutGrid, navKey: "chords" as const },
+  { to: "/create", label: "Create Music", Icon: Disc3, navKey: "create" as const },
+  { to: "/settings", label: "Settings", Icon: Settings, navKey: null },
 ] as const;
 
 /**
- * Clean, modern bottom navigation bar following the 4 core sections:
- * 1. Library (Home)
- * 2. Chords (Fretboard & diagrams)
- * 3. Create Music (Multi-track GarageBand-style creation studio)
- * 4. Settings (Full configuration & live diagnostic suite)
+ * Clean, modern bottom navigation bar following the 4 core sections,
+ * dynamically obeying visibility flags configured from the Admin Console.
  */
 export function BottomNav() {
+  const { settings } = useAppSettings();
+  const visibleItems = navItems.filter((item) =>
+    item.navKey === null ? true : settings.navigation[item.navKey],
+  );
   return (
     <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-white/10 bg-background/90 shadow-2xl backdrop-blur-2xl">
       <ul className="mx-auto flex max-w-lg items-stretch justify-around px-2 py-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-        {navItems.map(({ to, label, Icon }) => (
+        {visibleItems.map(({ to, label, Icon }) => (
           <li key={to} className="flex-1 text-center">
             <Link
               to={to}

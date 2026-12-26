@@ -13,6 +13,7 @@ import {
   voicingsFor,
 } from "@/lib/instruments";
 import { useInstrument } from "@/lib/prefs";
+import { useAppSettings } from "@/lib/app-settings";
 import { fetchCatalogChord, type CatalogChord } from "@/lib/chords-api";
 
 export const Route = createFileRoute("/chords")({
@@ -37,6 +38,7 @@ export const Route = createFileRoute("/chords")({
 });
 
 function ChordLibraryPage() {
+  const { settings } = useAppSettings();
   const [instrument, setInstrument] = useInstrument();
   const [root, setRoot] = useState("C");
   const [quality, setQuality] = useState("");
@@ -75,9 +77,9 @@ function ChordLibraryPage() {
 
   return (
     <div className="mx-auto w-full max-w-lg px-4 pt-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Chord library</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">{settings.content.chords_title}</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        Every chord, drawn for whichever instrument you play.
+        {settings.content.chords_description}
       </p>
 
       <div className="panel mt-5 p-4">

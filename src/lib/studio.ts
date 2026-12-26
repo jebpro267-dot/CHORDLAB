@@ -83,6 +83,16 @@ export class StudioPlayer {
   }
 
   /** Returns the names of all currently loaded tracks. */
+  /** Disconnects and removes every separated stem track while keeping `"full"` intact. */
+  clearStems() {
+    for (const [name, track] of [...this.tracks.entries()]) {
+      if (name === "full") continue;
+      track.shifter?.disconnect();
+      track.gain.disconnect();
+      this.tracks.delete(name);
+    }
+  }
+
   get stems(): TrackName[] {
     return [...this.tracks.keys()];
   }

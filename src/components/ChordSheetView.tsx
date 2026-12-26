@@ -58,7 +58,7 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
         </p>
       </header>
 
-      <div className="w-full overflow-x-auto scrollbar-thin">
+      <div className="w-full overflow-x-auto overscroll-y-auto touch-pan-x touch-pan-y pb-2">
         <div
           style={{ fontSize: `${fontSize}px`, lineHeight: 1.55 }}
           className="min-w-full font-mono tracking-normal select-text"
