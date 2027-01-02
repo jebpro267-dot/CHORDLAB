@@ -29,8 +29,13 @@ The user application is a mobile-friendly React and TypeScript SPA built with Vi
    - Uses YIN/CMNDF pitch detection (`detectPitchDetailed` in `src/lib/audio-analysis.ts`) with parabolic interpolation, 8 tuning presets, `AUTO` mode, hold-to-lock confirmation chime, interactive SVG headstock, plucked reference tones, and `A4` calibration (`430–450 Hz`).
 5. **9-Page Admin Console (`/admin/`)**:
    - Hash-routed console (`#/overview`, `#/features`, `#/navigation`, `#/appearance`, `#/content`, `#/defaults`, `#/models`, `#/users`, `#/advanced`) controlling feature toggles, navigation visibility, theme presets/colors, app text, analysis defaults/limits, user management, cache cleanup, and live service/ML model health checks.
-6. **Music Studio DAW (`/create`)**:
-   - Multi-track arranger with FluidR3_GM instrument soundfonts, Smart Chord strips, 8-pad MPC drum machine, 16-step sequencer, microphone recording, and master WAV bounce.
+6. **Music Studio DAW (`/create`), Song Editor, Improvisation Studio (`/improv`), Learning Hub (`/learn`), Compose (`/compose`), Setlists (`/setlists`) & Stage Mode (`/perform/$id`)**:
+   - **Song Editor**: undo/redo (`Ctrl+Z`), chord/timing/lyrics/tap-to-sync editing, locked Original AI baseline snapshots, and diff summaries.
+   - **Improvisation Studio**: 18 scales, guide-tone voice-leading, 10 Bhatkhande thaats / 15 Hindustani ragas, Venkatamakhin 72-Melakarta formula / 16 Carnatic janya ragas, synced fretboard & piano, 16 transposable licks, tala/Tanpura backing tracks, and solo pitch/timing feedback.
+   - **Learning Hub**: Web Audio ear training drills, 4 structured lesson tracks, SM-2 spaced repetition flashcards, daily/weekly goals, and 14-day Recharts progress graphs.
+   - **Compose Lab**: voice-leading reharmonization suggestions, 8-genre progression generator (Pop/Rock/Jazz/Gospel/Bollywood/Kollywood/Neo-Soul/Blues), and Web MIDI input.
+   - **Formats, Live Stage & Sync**: MIDI (`.mid`), MusicXML 3.1 (`.musicxml`), ChordPro (`.cho`), Unicode Indic PDF/PNG/TXT export, full offline `.chordlab.zip` backup/restore, self-hosted SQLite sync (`/api/sync/state` with `ETag`/`If-Match`), revocable read-only share links (`/share/$token`), Wake Lock Stage Mode with pedal navigation, offline PWA manifest/SW, and responsive mobile/tablet/desktop layouts (sidebar rail on `lg+`, `BottomNav` on `<lg`).
+   - **Music Studio DAW**: multi-track arranger with FluidR3_GM instrument soundfonts, Smart Chord strips, 8-pad MPC drum machine, 16-step sequencer, microphone recording, real audio analysis on save, and master WAV bounce.
 
 ## Trained ML Models & Benchmarks
 
@@ -97,6 +102,7 @@ FastAPI interactive OpenAPI docs are available at `http://localhost:8000/docs`.
 - **Analysis**: `/api/chord-model`, `/api/analyze-link`, `/api/chordmini`, `/api/chords`, `/api/chords/{label}`
 - **Lyrics & Transliteration**: `/api/transcribe-start`, `/api/transcribe-upload-start`, `/api/transcribe-status/{job_id}`, `/api/transcribe-lyrics`, `/api/lyrics`, `/api/generate-lyrics`, `/api/romanize`
 - **Audio & Stems**: `/api/separate-start`, `/api/separate-cached-start`, `/api/separate-status/{job_id}`, `/api/separate-download/{job_id}`, `/api/separate`, `/api/import-link`, `/api/download-audio`, `/api/audio-file/{file_name}`
+- **Sync & Sharing**: `/api/sync/state` (`GET`/`PUT` with `ETag` / `If-Match`), `/api/share` (`POST`), `/api/share/mine` (`GET`), `/api/share/{token}` (`GET` public read-only), `/api/share/{token_or_id}` (`DELETE` revoke)
 - **Config & Admin**: `/api/public-config`, `/api/admin/login`, `/api/admin/overview`, `/api/admin/health`, `/api/admin/settings`, `/api/admin/settings/reset`, `/api/admin/users`, `/api/admin/cache`
 
 ## Environment Configuration
@@ -108,7 +114,7 @@ Copy `.env.example` to `.env` (never commit `.env` or secrets):
 | `VITE_BACKEND_URL` | Optional API origin embedded into native builds; leave unset for web/same-origin deployments. |
 | `CAPACITOR_SERVER_URL` | Optional hosted web URL for Capacitor shell. |
 | `CORS_ORIGINS` | Comma-separated allowed web and Capacitor origins. |
-| `ADMIN_USERNAME` | Initial seeded admin username (defaults to `jebin`). |
+| `ADMIN_USERNAME` | Initial seeded admin username (required alongside `ADMIN_PASSWORD` when seeding the first admin account). |
 | `ADMIN_PASSWORD` | Password used to seed the initial administrator account hash in SQLite. |
 | `WHISPER_MODEL` | Local `faster-whisper` model size (`tiny`, `base`, `small`, `medium`; defaults to `small`). |
 | `WHISPER_DEMUCS_TIMEOUT` | Optional timeout (seconds) for Demucs subprocess fallback during vocal isolation (defaults to `180`). |
@@ -163,4 +169,4 @@ cd android && ./gradlew assembleDebug
 # Copy android/app/build/outputs/apk/debug/app-debug.apk -> ChordLab.apk
 ```
 
-After deploying a permanent HTTPS server, set it in `src/lib/backend.ts` (`PERMANENT_BACKEND_URL`) or switch to it at runtime via **Server: (Change)** on the sign-in screen or in `/settings`.
+After deploying a permanent HTTPS server, set `VITE_BACKEND_URL` at build time or switch to it at runtime via **Server: (Change)** on the sign-in screen or in `/settings` (release builds require HTTPS for remote hosts).

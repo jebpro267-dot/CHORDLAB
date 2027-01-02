@@ -79,8 +79,8 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept"],
-    expose_headers=["X-Detected-Stems", "Retry-After"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "If-Match", "If-None-Match"],
+    expose_headers=["X-Detected-Stems", "Retry-After", "ETag"],
 )
 
 
@@ -344,6 +344,27 @@ def _initialize_auth_database() -> None:
                 file_name TEXT PRIMARY KEY,
                 owner_id TEXT NOT NULL,
                 created_at INTEGER NOT NULL
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS user_sync_state (
+                user_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS share_links (
+                token_hash TEXT PRIMARY KEY,
+                share_id TEXT NOT NULL UNIQUE,
+                owner_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                song_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                song_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0
             )"""
         )
         # Safe non-destructive migration for pre-Phase-1 DBs lacking sessions.expires_at
@@ -2870,6 +2891,277 @@ async def romanize(data: RomanizeRequest) -> dict[str, str]:
         ]
         return {"text": "\n".join(lines), "engine": "rules"}
     return {"text": raw_lyrics, "engine": "passthrough"}
+
+
+# -----------------------------------------------------------------------------
+# Phase 4: Self-Hosted Cloud Sync & Revocable Read-Only Share Links
+# -----------------------------------------------------------------------------
+MAX_SYNC_PAYLOAD_BYTES = 5 * 1024 * 1024
+MAX_SHARE_SONG_BYTES = 1 * 1024 * 1024
+
+
+class SyncStatePutRequest(BaseModel):
+    baseRevision: int = Field(default=0, ge=0)
+    payload: dict[str, Any]
+
+
+class CreateShareRequest(BaseModel):
+    songId: str = Field(min_length=1, max_length=128)
+    song: dict[str, Any]
+    expiresInDays: int = Field(default=30, ge=1, le=365)
+
+
+def _parse_if_match_revision(if_match: str | None) -> int | None:
+    if not if_match:
+        return None
+    cleaned = if_match.strip().strip('"').removeprefix("W/").strip('"')
+    if cleaned.startswith("rev-"):
+        cleaned = cleaned[4:]
+    if cleaned.isdigit():
+        return int(cleaned)
+    return None
+
+
+@app.get("/api/sync/state")
+async def get_sync_state(account: sqlite3.Row = Depends(require_user)):
+    """Return the signed-in user's latest synced ChordLab state and ETag revision."""
+    from fastapi.responses import JSONResponse
+
+    with _db() as connection:
+        row = connection.execute(
+            "SELECT revision, payload_json, updated_at FROM user_sync_state WHERE user_id = ?",
+            (account["id"],),
+        ).fetchone()
+    if row is None:
+        return JSONResponse(
+            content={"ok": True, "revision": 0, "updatedAt": None, "payload": None},
+            headers={"ETag": '"rev-0"'},
+        )
+    try:
+        payload = json.loads(row["payload_json"])
+    except json.JSONDecodeError:
+        payload = None
+    rev = int(row["revision"])
+    return JSONResponse(
+        content={"ok": True, "revision": rev, "updatedAt": int(row["updated_at"]), "payload": payload},
+        headers={"ETag": f'"rev-{rev}"'},
+    )
+
+
+@app.put("/api/sync/state")
+async def put_sync_state(
+    request: Request,
+    data: SyncStatePutRequest,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    account: sqlite3.Row = Depends(require_user),
+):
+    """Save the user's synced state using optimistic concurrency (`baseRevision` / `If-Match`)."""
+    from fastapi.responses import JSONResponse
+
+    enforce_rate_limit(request, "sync_write", limit=60, window_seconds=300, subject=account["id"])
+    serialized = json.dumps(data.payload, separators=(",", ":"), ensure_ascii=False)
+    if len(serialized.encode("utf-8")) > MAX_SYNC_PAYLOAD_BYTES:
+        raise HTTPException(413, "Sync payload exceeds the 5 MB limit.")
+
+    expected_rev = _parse_if_match_revision(if_match)
+    if expected_rev is None:
+        expected_rev = data.baseRevision
+    elif expected_rev != data.baseRevision:
+        raise HTTPException(409, "If-Match header does not match baseRevision.")
+
+    now = int(time.time())
+    with _db() as connection:
+        row = connection.execute(
+            "SELECT revision FROM user_sync_state WHERE user_id = ?",
+            (account["id"],),
+        ).fetchone()
+        if row is None:
+            if expected_rev != 0:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": "Sync conflict: server state has revision 0.",
+                        "serverRevision": 0,
+                    },
+                    headers={"ETag": '"rev-0"'},
+                )
+            try:
+                connection.execute(
+                    "INSERT INTO user_sync_state (user_id, revision, payload_json, updated_at) VALUES (?, 1, ?, ?)",
+                    (account["id"], serialized, now),
+                )
+                new_rev = 1
+            except sqlite3.IntegrityError:
+                cur = connection.execute(
+                    "SELECT revision FROM user_sync_state WHERE user_id = ?",
+                    (account["id"],),
+                ).fetchone()
+                srv_rev = int(cur["revision"]) if cur else 1
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": "Sync conflict: another device saved first. Pull before pushing.",
+                        "serverRevision": srv_rev,
+                    },
+                    headers={"ETag": f'"rev-{srv_rev}"'},
+                )
+        else:
+            current_rev = int(row["revision"])
+            if expected_rev != current_rev:
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": f"Sync conflict: server is at revision {current_rev}. Pull latest changes first.",
+                        "serverRevision": current_rev,
+                    },
+                    headers={"ETag": f'"rev-{current_rev}"'},
+                )
+            cur = connection.execute(
+                "UPDATE user_sync_state SET revision = revision + 1, payload_json = ?, updated_at = ? WHERE user_id = ? AND revision = ?",
+                (serialized, now, account["id"], current_rev),
+            )
+            if cur.rowcount != 1:
+                latest = connection.execute(
+                    "SELECT revision FROM user_sync_state WHERE user_id = ?",
+                    (account["id"],),
+                ).fetchone()
+                srv_rev = int(latest["revision"]) if latest else current_rev
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": "Sync conflict: another device saved concurrently. Pull first.",
+                        "serverRevision": srv_rev,
+                    },
+                    headers={"ETag": f'"rev-{srv_rev}"'},
+                )
+            new_rev = current_rev + 1
+
+    return JSONResponse(
+        content={"ok": True, "revision": new_rev, "updatedAt": now},
+        headers={"ETag": f'"rev-{new_rev}"'},
+    )
+
+
+@app.post("/api/share")
+async def create_share_link(
+    request: Request,
+    data: CreateShareRequest,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
+    """Create a revocable, expiring read-only link storing only a single shared song."""
+    enforce_rate_limit(request, "share_create", limit=30, window_seconds=300, subject=account["id"])
+    song = data.song
+    title = str(song.get("title") or "").strip()[:200]
+    analysis = song.get("analysis")
+    if not title or not isinstance(analysis, dict) or not isinstance(analysis.get("chords"), list):
+        raise HTTPException(422, "Shared song must include a title and analysis chords.")
+
+    # Never persist private local audio URLs or unnecessary keys if oversized
+    safe_song = dict(song)
+    if isinstance(safe_song.get("audioUrl"), str) and safe_song["audioUrl"].startswith("blob:"):
+        safe_song.pop("audioUrl", None)
+
+    serialized = json.dumps(safe_song, separators=(",", ":"), ensure_ascii=False)
+    if len(serialized.encode("utf-8")) > MAX_SHARE_SONG_BYTES:
+        raise HTTPException(413, "Shared song payload exceeds 1 MB limit.")
+
+    token = secrets.token_urlsafe(24)
+    token_hash = hash_token(token)
+    share_id = secrets.token_hex(8)
+    now = int(time.time())
+    expires_at = now + data.expiresInDays * 86400
+
+    with _db() as connection:
+        connection.execute(
+            """INSERT INTO share_links (token_hash, share_id, owner_id, song_id, title, song_json, created_at, expires_at, revoked)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+            (token_hash, share_id, account["id"], data.songId, title, serialized, now, expires_at),
+        )
+
+    return {
+        "ok": True,
+        "shareId": share_id,
+        "token": token,
+        "songId": data.songId,
+        "title": title,
+        "createdAt": now,
+        "expiresAt": expires_at,
+        "path": f"/share/{token}",
+    }
+
+
+@app.get("/api/share/mine")
+async def list_my_share_links(account: sqlite3.Row = Depends(require_user)) -> dict:
+    """List share links created by the current user (without exposing raw tokens)."""
+    with _db() as connection:
+        rows = connection.execute(
+            """SELECT share_id, song_id, title, created_at, expires_at, revoked
+               FROM share_links WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100""",
+            (account["id"],),
+        ).fetchall()
+    return {
+        "ok": True,
+        "shares": [
+            {
+                "shareId": r["share_id"],
+                "songId": r["song_id"],
+                "title": r["title"],
+                "createdAt": int(r["created_at"]),
+                "expiresAt": int(r["expires_at"]),
+                "revoked": bool(r["revoked"]),
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.get("/api/share/{token}")
+async def read_share_link(request: Request, token: str) -> dict:
+    """Public read-only fetch for a shared chord sheet."""
+    enforce_rate_limit(request, "share_read", limit=60, window_seconds=60)
+    token_hash = hash_token(token.strip())
+    with _db() as connection:
+        row = connection.execute(
+            """SELECT share_id, song_id, title, song_json, created_at, expires_at, revoked
+               FROM share_links WHERE token_hash = ?""",
+            (token_hash,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Shared chord sheet not found.")
+    if row["revoked"]:
+        raise HTTPException(410, "This share link has been revoked by its owner.")
+    if int(row["expires_at"]) <= int(time.time()):
+        raise HTTPException(410, "This share link has expired.")
+    return {
+        "ok": True,
+        "shareId": row["share_id"],
+        "songId": row["song_id"],
+        "title": row["title"],
+        "createdAt": int(row["created_at"]),
+        "expiresAt": int(row["expires_at"]),
+        "song": json.loads(row["song_json"]),
+    }
+
+
+@app.delete("/api/share/{token_or_id}")
+async def revoke_share_link(token_or_id: str, account: sqlite3.Row = Depends(require_user)) -> dict:
+    """Revoke a share link by its raw token or `shareId` (owner or admin only)."""
+    cleaned = token_or_id.strip()
+    hashed = hash_token(cleaned)
+    with _db() as connection:
+        row = connection.execute(
+            "SELECT token_hash, owner_id FROM share_links WHERE token_hash = ? OR share_id = ?",
+            (hashed, cleaned),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Share link not found.")
+        if account["kind"] != "admin" and row["owner_id"] != account["id"]:
+            raise HTTPException(403, "Not authorized to revoke this share link.")
+        connection.execute(
+            "UPDATE share_links SET revoked = 1 WHERE token_hash = ?",
+            (row["token_hash"],),
+        )
+    return {"ok": True, "revoked": True}
 
 
 # -----------------------------------------------------------------------------

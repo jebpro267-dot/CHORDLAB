@@ -21,8 +21,11 @@ export function BottomNav() {
     item.navKey === null ? true : settings.navigation[item.navKey],
   );
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-white/10 bg-background/90 shadow-2xl backdrop-blur-2xl">
-      <ul className="mx-auto flex max-w-lg items-stretch justify-around px-2 py-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+    <nav
+      aria-label="Primary navigation"
+      className="fixed inset-x-0 bottom-0 z-50 border-t border-white/10 bg-background/90 shadow-2xl backdrop-blur-2xl lg:hidden"
+    >
+      <ul className="mx-auto flex max-w-2xl items-stretch justify-around px-2 py-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
         {visibleItems.map(({ to, label, Icon }) => (
           <li key={to} className="flex-1 text-center">
             <Link

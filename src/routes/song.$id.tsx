@@ -12,7 +12,11 @@ import {
 
   Languages,
 
+  Maximize2,
+
   Minus,
+
+  Music,
 
   Pause,
 
@@ -21,6 +25,8 @@ import {
   Play,
 
   Plus,
+
+  Share2,
 
   Trash2,
 
@@ -52,6 +58,10 @@ import { getAudio, deleteAudio } from "@/lib/audio-store";
 import { STEMS } from "@/lib/studio";
 
 import { downloadSheetImage, downloadSheetPdf, downloadText } from "@/lib/export";
+import { downloadMidi } from "@/lib/midi";
+import { downloadFileText, exportSheetToChordPro, exportSongToMusicXml } from "@/lib/musicxml";
+import { createShareLink } from "@/lib/sync-client";
+import { useAuth } from "@/lib/auth";
 
 import { useInstrument } from "@/lib/prefs";
 import { useAppSettings } from "@/lib/app-settings";
@@ -115,6 +125,9 @@ function SongPage() {
 
   const navigate = useNavigate();
   const { settings } = useAppSettings();
+  const auth = useAuth();
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
 
   const [song, setSong] = useState<Song | null>(null);
 
@@ -365,7 +378,7 @@ function SongPage() {
 
   return (
 
-    <div className="mx-auto w-full max-w-lg px-4 pt-[max(1rem,env(safe-area-inset-top,0px))] ">
+    <div className="mx-auto w-full max-w-5xl px-4 pt-[max(1rem,env(safe-area-inset-top,0px))] ">
 
       <div className="flex items-center justify-between">
 
@@ -379,7 +392,12 @@ function SongPage() {
 
         </Button>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          <Button variant="outline" size="sm" asChild className="gap-1.5">
+            <Link to="/perform/$id" params={{ id: song.id }} search={{}}>
+              <Maximize2 className="size-3.5" /> Stage
+            </Link>
+          </Button>
           <Button
             variant={editing ? "default" : "secondary"}
             size="sm"
@@ -736,9 +754,9 @@ function SongPage() {
 
 
 
-      {/* Export */}
+      {/* Export & Share */}
 
-      <div className="mt-4 grid grid-cols-3 gap-2">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
 
         <Button
 
@@ -790,7 +808,91 @@ function SongPage() {
 
         </Button>
 
+        <Button
+          variant="secondary"
+          onClick={() => {
+            downloadMidi(song, `${slug}.mid`);
+            toast.success("Exported MIDI (.mid)");
+          }}
+        >
+          <Music className="size-4" /> MIDI
+        </Button>
+
+        <Button
+          variant="secondary"
+          onClick={() => {
+            downloadFileText(
+              exportSongToMusicXml(song, song.transpose, useFlats),
+              `${slug}.musicxml`,
+              "application/vnd.recordare.musicxml+xml",
+            );
+            toast.success("Exported MusicXML");
+          }}
+        >
+          <FileText className="size-4" /> MusicXML
+        </Button>
+
+        <Button
+          variant="secondary"
+          onClick={() => {
+            downloadFileText(
+              exportSheetToChordPro(sheet, textOptions),
+              `${slug}.cho`,
+              "text/plain;charset=utf-8",
+            );
+            toast.success("Exported ChordPro (.cho)");
+          }}
+        >
+          <Type className="size-4" /> ChordPro
+        </Button>
+
+        <Button
+          variant="outline"
+          disabled={sharing || auth.isOfflineGuest}
+          className="col-span-2 gap-1.5"
+          onClick={async () => {
+            if (auth.isOfflineGuest) {
+              toast.error("Sign in to create a shareable link.");
+              return;
+            }
+            setSharing(true);
+            try {
+              const res = await createShareLink(song, 30);
+              const full = `${window.location.origin}${res.path}`;
+              setShareUrl(full);
+              try {
+                await navigator.clipboard.writeText(full);
+                toast.success("Read-only share link copied (expires in 30 days)!");
+              } catch {
+                toast.success("Share link created below!");
+              }
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Could not create share link.");
+            } finally {
+              setSharing(false);
+            }
+          }}
+        >
+          <Share2 className="size-4" /> {sharing ? "Creating link…" : "Share Read-Only Link"}
+        </Button>
+
       </div>
+
+      {shareUrl && (
+        <div className="panel mt-3 flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+          <span className="truncate font-mono text-primary">{shareUrl}</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              void navigator.clipboard?.writeText(shareUrl);
+              toast.success("Copied share URL");
+            }}
+          >
+            Copy
+          </Button>
+        </div>
+      )}
 
     </div>
 

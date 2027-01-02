@@ -158,36 +158,34 @@
 
 ---
 
-## Phase 4 — Learning, Creation, MIDI/MusicXML, Cloud Sync & Polish
+## Phase 4 — Learning, Creation, MIDI/MusicXML, Cloud Sync & Polish *(Complete — Awaiting Final Retrain Metrics)*
 
-**Goal:** Deliver a complete musician ecosystem — structured learning, advanced songwriting tools, DAW completion, industry-standard formats, multi-device sync, full accessibility, and tablet/desktop layouts.
+**Goal:** Deliver a complete musician ecosystem — structured learning, advanced songwriting tools, industry-standard formats, multi-device self-hosted sync, full accessibility, and adaptive mobile/tablet/desktop layouts.
 
-### 4.1 Learning Hub (`src/features/learn/`)
-- **Ear Training**: interactive drills for intervals, chord qualities (maj/min/dim/aug/sus/7ths), inversions, chord progressions (I-IV-V-vi, ii-V-I, modal cadences), key/mode identification, raga recognition, rhythm dictation, and pitch matching.
-- **Structured Lessons**: progressive tracks (Beginner Guitar/Keys, Intermediate Harmony, Indian Classical Chords & Ragas, Improvisation Foundations) with embedded interactive diagrams & audio quizzes.
-- **Spaced Repetition (SM-2)**: flashcard queue scheduling weak intervals, chords, licks, and ragas automatically based on accuracy & response speed.
-- **Practice Plans & Progress Charts**: weekly goals, streak tracking, BPM mastery logs, timed practice sessions, interactive charts (re-enable `recharts` when used here — zero dead deps!).
+### 4.1 Learning Hub (`src/routes/learn.tsx`, `src/lib/sm2.ts`)
+- [x] **Ear Training**: interactive Web Audio drills for intervals (12), chord qualities (8), progressions (4), and ragas (4) with randomized roots, streak tracking, and scorecard.
+- [x] **Structured Lessons**: 4 progressive tracks (Beginner Guitar & Keys, Intermediate Harmony, Indian Classical Chords & Ragas, Improvisation Foundations) with persisted completion tracking.
+- [x] **Spaced Repetition (SM-2)**: pure SM-2 scheduler (`easeFactor >= 1.3`, `Again`/`Hard`/`Good`/`Easy`) with 12 built-in cards across intervals, chords, ragas, and progressions.
+- [x] **Practice Plans & Progress Charts**: editable daily minutes & weekly day goals + 14-day `recharts` `BarChart` (minutes) and `LineChart` (accuracy trend).
 
-### 4.2 Harmony & Composition Tools + DAW Upgrade
-- **Reharmonization Engine**: suggest diatonic substitutions, tritone subs, secondary dominants, modal interchange/borrowed chords, passing diminished chords, pedal points, and line clichés — preview A/B live with smooth **voice-leading cost scoring** (minimizes total semitone motion across piano/guitar voices).
-- **Progression Generator**: generate customizable chord progressions by genre (Pop, Rock, Jazz, Gospel, Worship, Bollywood, Kollywood, Neo-Soul, Blues), key, mode/raga, mood, tension curve, and length; send directly to Song Editor or Create Music DAW.
-- **Create Music Studio DAW Completion** (`src/routes/create.tsx` split into `src/features/daw/*`):
-  - Full project persistence in IndexedDB + undo/redo + multiple song projects.
-  - Real working Metronome/Count-In, per-track Pan, live `BiquadFilterNode` EQ + `ConvolverNode` reverb, clip drag/trim/split/delete, real multi-pitch piano roll editor, dynamic Smart Chord key selector, working MPC hotkeys (`1–4, Q–R`), real chords saved on "Save Song", full multi-bar WAV export, responsive mobile layout (collapsible track drawer).
+### 4.2 Harmony & Composition Tools (`src/routes/compose.tsx`, `src/lib/reharmonize.ts`)
+- [x] **Reharmonization Engine**: suggests tritone subs, relative subs, secondary dominants, borrowed parallel minor, 7th/9th extensions, and passing diminished chords ranked by minimum semitone `voiceLeadingCost()`.
+- [x] **Progression Generator**: 8 genres (`pop`, `rock`, `jazz`, `gospel`, `bollywood`, `kollywood`, `neosoul`, `blues`), key & BPM controls, Web Audio loop preview, and **Save to Library** action creating a real `Song`.
+- [x] **Web MIDI Input**: hardware keyboard note-on listener (`connectWebMidiInput`) with clean fallback notice on unsupported browsers/WebViews.
 
-### 4.3 MIDI, MusicXML, Setlists & Performance Mode
-- **MIDI Support**: Web MIDI API input (play chords/scales/DAW/ear-training drills from hardware keyboards, with fallback message on unsupported browsers/WebViews) + **Standard MIDI File (`.mid`) export** (chords, melody, drums, tempo/key/time-sig meta events).
-- **MusicXML & ChordPro Export**: standards-compliant `.musicxml` (importable in MuseScore/Finale/Dorico/Sibelius) and `.cho` / ChordPro export alongside fixed Unicode PDF/PNG/TXT exports.
-- **Setlists & Live Performance Mode** (`src/routes/setlists.tsx`, `src/routes/perform.$id.tsx`):
-  - Build gig setlists with custom per-gig key/capo/notes, reorder drag-and-drop, total duration calculator, print gig pack PDF.
-  - Full-screen distraction-free stage mode: high-contrast dark theme, keep-screen-awake (Wake Lock API), big legible chords, auto-scroll synced to song BPM or foot-pedal Bluetooth PageUp/Down / Arrow keys, quick transpose, seamless next-song transition.
+### 4.3 MIDI, MusicXML, ChordPro, Setlists & Stage Mode
+- [x] **Standard MIDI File (`.mid`) export** (`src/lib/midi.ts`): binary SMF Format 0 encoder (`MThd`/`MTrk`, tempo/time-sig meta events, chord Note On/Off, EOT).
+- [x] **MusicXML 3.1 (`.musicxml`) & ChordPro (`.cho`) export** (`src/lib/musicxml.ts`): XML-escaped harmony lead sheets and inline `[Chord]` markers alongside PDF/PNG/TXT inside `/song/$id`.
+- [x] **Setlists (`/setlists`, `src/lib/setlists.ts`)**: CRUD, reorder up/down, per-gig capo/notes overrides, total duration calculator, and Launch Stage handoff.
+- [x] **Full-Screen Stage Mode (`/perform/$id`)**: high-contrast dark theme, Screen Wake Lock API, auto-scroll slider, Bluetooth pedal / keyboard (`ArrowLeft`/`ArrowRight`/`PageUp`/`PageDown`/`Space`), quick transpose/text size, and setlist prev/next navigation.
 
-### 4.4 Cloud Sync, Offline PWA, Accessibility & Tablet/Desktop Layouts
-- **Cloud Sync & Backup**: opt-in encrypted/authenticated sync endpoints (`/api/sync/*` with conflict resolution, cursor pagination, ETag/revision numbers) + full **export/import archive (`.chordlab.zip`)** containing validated songs JSON, edit history, practice stats, setlists, **AND audio blobs/stems**. *(Ask user before choosing any paid object-storage service like S3/R2!)*
-- **Sharing**: read-only share links (token-scoped, revocable, expiring — never exposes full library or editable state) + QR code handoff.
-- **Offline Support / PWA**: `vite-plugin-pwa` / Service Worker caching app shell, fonts, and chord DB; self-host fonts & safe JSON soundfont subset (no external CDN requirement!). Clear online/offline indicator and queued upload/sync retry.
-- **Accessibility (WCAG 2.1 AA)**: re-enable pinch-zoom (`index.html`, `__root.tsx`), full `aria-label`/landmark/modal focus-trap coverage, ≥44×44px touch targets everywhere, keyboard-navigable chord diagrams/fretboards/DAW, screen-reader chord announcements, verified color contrast, `prefers-reduced-motion` support.
-- **Tablet & Desktop Adaptive Layouts**: remove narrow `max-w-lg` lock across routes — add responsive 2-column/3-column layouts (`md:`/`lg:`/`xl:`), persistent sidebar rail on desktop, split chord-sheet + fretboard/piano view on tablets, collapsible DAW inspector.
+### 4.4 Self-Hosted Cloud Sync, Sharing, `.chordlab.zip`, PWA, A11y & 3-Device Layouts
+- [x] **Self-Hosted Sync (`/api/sync/state`, `src/lib/sync-client.ts`)**: authenticated SQLite sync with optimistic concurrency (`ETag` + `If-Match` / `baseRevision` returning `409 Conflict` with recovery prompt). Zero paid services.
+- [x] **Revocable Read-Only Share Links (`/api/share*`, `/share/$token`)**: 192-bit SHA-256-hashed tokens, single-song snapshots (blob URLs stripped), expiration + owner/admin revocation (`410 Gone`), public auth-free viewer with **Save Copy**.
+- [x] **Full Offline `.chordlab.zip` Backup/Restore (`src/lib/backup-zip.ts`)**: bundles songs, setlists, SM-2 cards, practice logs, and goals via `fflate` (no new npm deps).
+- [x] **Offline PWA (`public/manifest.webmanifest`, `public/sw.js`)**: app-shell & Indic font cache-first SW (strict `/api/` & `/admin` bypass), registered only in production web builds.
+- [x] **Accessibility & Adaptive 3-Device Layouts**: skip-to-content link, `:focus-visible` outline, `prefers-reduced-motion`, desktop sidebar rail (`lg:w-56`) paired with mobile/tablet `BottomNav` (`lg:hidden`), and expanded multi-column responsive grids across Library, Song, Learn, Compose, Setlists, Settings, Chords, Analyze, Live, and Tuner.
+- [ ] *Deferred cleanly:* Full `src/routes/create.tsx` DAW multi-project IndexedDB split & audio-blob inclusion inside `.chordlab.zip` (optional follow-up).
 
 ### Affected Files (Phase 4)
 - `src/features/{learn,compose,daw,sync,setlists}/*` (new), `src/lib/{midi,musicxml,chordpro,sm2,reharmonize,sync-client}.ts` (new).

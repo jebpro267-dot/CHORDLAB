@@ -12,11 +12,16 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AnalyzeRouteImport } from './routes/analyze'
 import { Route as ChordsRouteImport } from './routes/chords'
+import { Route as ComposeRouteImport } from './routes/compose'
 import { Route as CreateRouteImport } from './routes/create'
 import { Route as ImprovRouteImport } from './routes/improv'
+import { Route as LearnRouteImport } from './routes/learn'
 import { Route as LiveRouteImport } from './routes/live'
+import { Route as SetlistsRouteImport } from './routes/setlists'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TunerRouteImport } from './routes/tuner'
+import { Route as PerformIdRouteImport } from './routes/perform.$id'
+import { Route as ShareTokenRouteImport } from './routes/share.$token'
 import { Route as SongIdRouteImport } from './routes/song.$id'
 
 const IndexRoute = IndexRouteImport.update({
@@ -34,6 +39,11 @@ const ChordsRoute = ChordsRouteImport.update({
   path: '/chords',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ComposeRoute = ComposeRouteImport.update({
+  id: '/compose',
+  path: '/compose',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const CreateRoute = CreateRouteImport.update({
   id: '/create',
   path: '/create',
@@ -44,9 +54,19 @@ const ImprovRoute = ImprovRouteImport.update({
   path: '/improv',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LearnRoute = LearnRouteImport.update({
+  id: '/learn',
+  path: '/learn',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LiveRoute = LiveRouteImport.update({
   id: '/live',
   path: '/live',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetlistsRoute = SetlistsRouteImport.update({
+  id: '/setlists',
+  path: '/setlists',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -59,6 +79,16 @@ const TunerRoute = TunerRouteImport.update({
   path: '/tuner',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PerformIdRoute = PerformIdRouteImport.update({
+  id: '/perform/$id',
+  path: '/perform/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShareTokenRoute = ShareTokenRouteImport.update({
+  id: '/share/$token',
+  path: '/share/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SongIdRoute = SongIdRouteImport.update({
   id: '/song/$id',
   path: '/song/$id',
@@ -69,22 +99,32 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
+  '/compose': typeof ComposeRoute
   '/create': typeof CreateRoute
   '/improv': typeof ImprovRoute
+  '/learn': typeof LearnRoute
   '/live': typeof LiveRoute
+  '/setlists': typeof SetlistsRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
+  '/perform/$id': typeof PerformIdRoute
+  '/share/$token': typeof ShareTokenRoute
   '/song/$id': typeof SongIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
+  '/compose': typeof ComposeRoute
   '/create': typeof CreateRoute
   '/improv': typeof ImprovRoute
+  '/learn': typeof LearnRoute
   '/live': typeof LiveRoute
+  '/setlists': typeof SetlistsRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
+  '/perform/$id': typeof PerformIdRoute
+  '/share/$token': typeof ShareTokenRoute
   '/song/$id': typeof SongIdRoute
 }
 export interface FileRoutesById {
@@ -92,11 +132,16 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
+  '/compose': typeof ComposeRoute
   '/create': typeof CreateRoute
   '/improv': typeof ImprovRoute
+  '/learn': typeof LearnRoute
   '/live': typeof LiveRoute
+  '/setlists': typeof SetlistsRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
+  '/perform/$id': typeof PerformIdRoute
+  '/share/$token': typeof ShareTokenRoute
   '/song/$id': typeof SongIdRoute
 }
 export interface FileRouteTypes {
@@ -105,33 +150,48 @@ export interface FileRouteTypes {
     | '/'
     | '/analyze'
     | '/chords'
+    | '/compose'
     | '/create'
     | '/improv'
+    | '/learn'
     | '/live'
+    | '/setlists'
     | '/settings'
     | '/tuner'
+    | '/perform/$id'
+    | '/share/$token'
     | '/song/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/analyze'
     | '/chords'
+    | '/compose'
     | '/create'
     | '/improv'
+    | '/learn'
     | '/live'
+    | '/setlists'
     | '/settings'
     | '/tuner'
+    | '/perform/$id'
+    | '/share/$token'
     | '/song/$id'
   id:
     | '__root__'
     | '/'
     | '/analyze'
     | '/chords'
+    | '/compose'
     | '/create'
     | '/improv'
+    | '/learn'
     | '/live'
+    | '/setlists'
     | '/settings'
     | '/tuner'
+    | '/perform/$id'
+    | '/share/$token'
     | '/song/$id'
   fileRoutesById: FileRoutesById
 }
@@ -139,11 +199,16 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AnalyzeRoute: typeof AnalyzeRoute
   ChordsRoute: typeof ChordsRoute
+  ComposeRoute: typeof ComposeRoute
   CreateRoute: typeof CreateRoute
   ImprovRoute: typeof ImprovRoute
+  LearnRoute: typeof LearnRoute
   LiveRoute: typeof LiveRoute
+  SetlistsRoute: typeof SetlistsRoute
   SettingsRoute: typeof SettingsRoute
   TunerRoute: typeof TunerRoute
+  PerformIdRoute: typeof PerformIdRoute
+  ShareTokenRoute: typeof ShareTokenRoute
   SongIdRoute: typeof SongIdRoute
 }
 
@@ -170,6 +235,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChordsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/compose': {
+      id: '/compose'
+      path: '/compose'
+      fullPath: '/compose'
+      preLoaderRoute: typeof ComposeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/create': {
       id: '/create'
       path: '/create'
@@ -184,11 +256,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ImprovRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/learn': {
+      id: '/learn'
+      path: '/learn'
+      fullPath: '/learn'
+      preLoaderRoute: typeof LearnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/live': {
       id: '/live'
       path: '/live'
       fullPath: '/live'
       preLoaderRoute: typeof LiveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setlists': {
+      id: '/setlists'
+      path: '/setlists'
+      fullPath: '/setlists'
+      preLoaderRoute: typeof SetlistsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -205,6 +291,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TunerRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/perform/$id': {
+      id: '/perform/$id'
+      path: '/perform/$id'
+      fullPath: '/perform/$id'
+      preLoaderRoute: typeof PerformIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/share/$token': {
+      id: '/share/$token'
+      path: '/share/$token'
+      fullPath: '/share/$token'
+      preLoaderRoute: typeof ShareTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/song/$id': {
       id: '/song/$id'
       path: '/song/$id'
@@ -219,11 +319,16 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AnalyzeRoute: AnalyzeRoute,
   ChordsRoute: ChordsRoute,
+  ComposeRoute: ComposeRoute,
   CreateRoute: CreateRoute,
   ImprovRoute: ImprovRoute,
+  LearnRoute: LearnRoute,
   LiveRoute: LiveRoute,
+  SetlistsRoute: SetlistsRoute,
   SettingsRoute: SettingsRoute,
   TunerRoute: TunerRoute,
+  PerformIdRoute: PerformIdRoute,
+  ShareTokenRoute: ShareTokenRoute,
   SongIdRoute: SongIdRoute,
 }
 export const routeTree = rootRouteImport

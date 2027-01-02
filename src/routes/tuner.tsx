@@ -511,7 +511,7 @@ function TunerPage() {
     .sort((a, b) => a.row - b.row);
 
   return (
-    <div className="mx-auto w-full max-w-lg px-4 pt-5 pb-10">
+    <div className="mx-auto w-full max-w-2xl px-4 pt-5 pb-10">
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div>

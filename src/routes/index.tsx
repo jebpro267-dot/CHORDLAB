@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { AudioLines, Guitar, Mic, Music2, Search } from "lucide-react";
+import { AudioLines, GraduationCap, Guitar, ListMusic, Mic, Music2, PenTool, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,7 +46,7 @@ function LibraryPage() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-lg px-4 pt-6">
+    <div className="mx-auto w-full max-w-6xl px-4 pt-6">
       <header>
         <p className="text-xs font-semibold uppercase tracking-[0.2em] text-primary">
           {settings.appearance.app_name}
@@ -58,15 +58,18 @@ function LibraryPage() {
       </header>
 
       {settings.layout.show_quick_actions && (
-        <div className="mt-5 grid grid-cols-4 gap-2">
+        <div className="mt-5 grid grid-cols-4 gap-2 sm:grid-cols-7">
           <QuickAction to="/analyze" Icon={AudioLines} label="Analyze" />
           <QuickAction to="/create" Icon={Music2} label="Create" />
           <QuickAction to="/live" Icon={Mic} label="Live Mic" />
           <QuickAction to="/tuner" Icon={Guitar} label="Tuner" />
+          <QuickAction to="/learn" Icon={GraduationCap} label="Learn" />
+          <QuickAction to="/compose" Icon={PenTool} label="Compose" />
+          <QuickAction to="/setlists" Icon={ListMusic} label="Setlists" />
         </div>
       )}
 
-      {settings.layout.show_song_search && <div className="relative mt-5">
+      {settings.layout.show_song_search && <div className="relative mt-5 max-w-md">
         <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={q}
@@ -90,7 +93,7 @@ function LibraryPage() {
           </Button>
         </div>
       ) : (
-        <ul className="mt-5 space-y-2">
+        <ul className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((s) => (
             <li key={s.id}>
               <Link
@@ -122,7 +125,7 @@ function QuickAction({
   Icon,
   label,
 }: {
-  to: "/analyze" | "/create" | "/live" | "/tuner";
+  to: "/analyze" | "/create" | "/live" | "/tuner" | "/learn" | "/compose" | "/setlists";
   Icon: typeof AudioLines;
   label: string;
 }) {

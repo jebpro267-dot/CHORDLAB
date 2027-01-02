@@ -83,6 +83,16 @@ import {
 } from "@/lib/backend";
 
 import { clearAudioStore } from "@/lib/audio-store";
+import { downloadBackupZip, restoreBackupZipBytes } from "@/lib/backup-zip";
+import {
+  getLocalSyncRevision,
+  listMyShareLinks,
+  pullCloudSync,
+  pushCloudSync,
+  revokeShareLink,
+  type ShareSummary,
+  type SyncConflictError,
+} from "@/lib/sync-client";
 
 import { listSongs, saveSong, type Song } from "@/lib/storage";
 
@@ -161,21 +171,82 @@ export function SettingsPage() {
 
 
 
-  // Storage Stats
+  // Storage Stats & Phase 4 Sync/Share
 
   const [songCount, setSongCount] = useState(0);
+  const [syncRev, setSyncRev] = useState(() => getLocalSyncRevision());
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncConflict, setSyncConflict] = useState<string | null>(null);
+  const [myShares, setMyShares] = useState<ShareSummary[]>([]);
 
 
 
   useEffect(() => {
 
     setSongCount(listSongs().length);
+    setSyncRev(getLocalSyncRevision());
 
     // Auto-ping active server on mount
 
     void testServerPing(serverUrl);
+    if (auth.account && !auth.isOfflineGuest) {
+      void listMyShareLinks().then(setMyShares).catch(() => {});
+    }
 
-  }, []);
+  }, [auth.account, auth.isOfflineGuest]);
+
+  async function handleZipImport(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const res = restoreBackupZipBytes(buf);
+      setSongCount(listSongs().length);
+      toast.success(
+        `Restored ${res.songsRestored} song(s), ${res.setlistsRestored} setlist(s), ${res.cardsRestored} flashcard(s), ${res.logsRestored} practice day(s).`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to restore .chordlab.zip archive.");
+    }
+    e.target.value = "";
+  }
+
+  async function handleSyncPull() {
+    setSyncBusy(true);
+    setSyncConflict(null);
+    try {
+      const res = await pullCloudSync();
+      setSyncRev(res.revision);
+      setSongCount(listSongs().length);
+      toast.success(
+        `Pulled rev ${res.revision}: ${res.applied.songsRestored} song(s), ${res.applied.setlistsRestored} setlist(s).`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not pull from server.");
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function handleSyncPush() {
+    setSyncBusy(true);
+    setSyncConflict(null);
+    try {
+      const res = await pushCloudSync();
+      setSyncRev(res.revision);
+      toast.success(`Synced to server (revision ${res.revision}).`);
+    } catch (err) {
+      const maybeConflict = err as Partial<SyncConflictError>;
+      if (maybeConflict.status === 409) {
+        setSyncConflict(
+          `Conflict: server is at revision ${maybeConflict.serverRevision ?? "?"}. Pull latest changes first to avoid overwriting another device.`,
+        );
+      }
+      toast.error(err instanceof Error ? err.message : "Could not push to server.");
+    } finally {
+      setSyncBusy(false);
+    }
+  }
 
 
 
@@ -407,7 +478,7 @@ export function SettingsPage() {
 
   return (
 
-    <div className="mx-auto w-full max-w-lg px-4 pt-6 pb-20">
+    <div className="mx-auto w-full max-w-4xl px-4 pt-6 pb-20">
 
       {/* Header */}
 
@@ -931,6 +1002,36 @@ export function SettingsPage() {
 
           <div className="space-y-2.5">
 
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant="default"
+                size="sm"
+                onClick={() => {
+                  downloadBackupZip();
+                  toast.success("Downloaded full .chordlab.zip backup!");
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Download className="size-3.5" />
+                Backup (.chordlab.zip)
+              </Button>
+
+              <label className="block">
+                <input
+                  type="file"
+                  accept=".zip"
+                  onChange={(e) => void handleZipImport(e)}
+                  className="hidden"
+                />
+                <Button variant="secondary" size="sm" asChild className="w-full cursor-pointer gap-1.5 text-xs">
+                  <span>
+                    <Upload className="size-3.5" />
+                    Restore (.zip)
+                  </span>
+                </Button>
+              </label>
+            </div>
+
             <div className="flex gap-2">
 
               <Button
@@ -947,7 +1048,7 @@ export function SettingsPage() {
 
                 <Download className="size-3.5" />
 
-                Export Library (JSON)
+                Export Songs (JSON)
 
               </Button>
 
@@ -983,7 +1084,7 @@ export function SettingsPage() {
 
                     <Upload className="size-3.5" />
 
-                    Import Backup
+                    Import JSON
 
                   </span>
 
@@ -1015,6 +1116,75 @@ export function SettingsPage() {
 
           </div>
 
+        </section>
+
+        {/* Self-Hosted Cloud Sync & Active Share Links */}
+        <section className="rounded-2xl border border-white/10 bg-card/60 p-4 shadow-sm backdrop-blur-md space-y-3">
+          <div className="flex items-center justify-between text-sm font-semibold text-foreground">
+            <span className="flex items-center gap-2">
+              <Globe className="size-4 text-primary" />
+              Self-Hosted Cloud Sync
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">rev {syncRev}</span>
+          </div>
+          {auth.isOfflineGuest ? (
+            <p className="text-xs text-muted-foreground">
+              Sign in to sync songs, setlists, SM-2 cards, and practice logs across devices via your own ChordLab server.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <Button size="sm" variant="outline" disabled={syncBusy} onClick={() => void handleSyncPull()} className="gap-1.5 text-xs">
+                  <Download className="size-3.5" /> Pull from Server
+                </Button>
+                <Button size="sm" disabled={syncBusy} onClick={() => void handleSyncPush()} className="gap-1.5 text-xs">
+                  <Upload className="size-3.5" /> Push to Server
+                </Button>
+              </div>
+              {syncConflict && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                  {syncConflict}
+                </p>
+              )}
+              {myShares.length > 0 && (
+                <div className="border-t border-white/10 pt-3 space-y-2">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Your Shared Links ({myShares.filter((s) => !s.revoked).length} active)
+                  </p>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {myShares.map((s) => (
+                      <div key={s.shareId} className="flex items-center justify-between gap-2 rounded-lg bg-background/50 px-3 py-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">{s.title}</p>
+                          <p className="font-mono text-[10px] text-muted-foreground">
+                            {s.revoked ? "Revoked" : `Active · exp ${new Date(s.expiresAt * 1000).toLocaleDateString()}`}
+                          </p>
+                        </div>
+                        {!s.revoked && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px] border-red-500/30 text-red-400"
+                            onClick={async () => {
+                              try {
+                                await revokeShareLink(s.shareId);
+                                setMyShares((cur) => cur.map((x) => (x.shareId === s.shareId ? { ...x, revoked: true } : x)));
+                                toast.success("Share link revoked");
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : "Could not revoke link.");
+                              }
+                            }}
+                          >
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </section>
 
 

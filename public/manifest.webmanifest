@@ -1,0 +1,17 @@
+{
+  "name": "ChordLab — AI Chord & Lyric Studio",
+  "short_name": "ChordLab",
+  "description": "Detect chords, key, tempo & lyrics; improvise with scales & ragas; build setlists and practice offline.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1b1e26",
+  "theme_color": "#1b1e26",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}

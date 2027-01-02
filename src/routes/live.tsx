@@ -132,7 +132,7 @@ function LivePage() {
   const perBar = 4 * division;
 
   return (
-    <div className="mx-auto w-full max-w-lg px-4 pt-6">
+    <div className="mx-auto w-full max-w-3xl px-4 pt-6">
       <h1 className="text-2xl font-semibold tracking-tight">{settings.content.live_title}</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         {settings.content.live_description} (every {division === 2 ? "half beat" : "beat"})
