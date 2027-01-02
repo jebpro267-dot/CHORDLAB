@@ -181,9 +181,9 @@ export function StudioPanel({
 
       const orderedNames: StemName[] = savedMeta?.detected_stems?.length
         ? [
-            ...savedMeta.detected_stems.filter((s) => availableStems.has(s)),
-            ...[...availableStems.keys()].filter((s) => !savedMeta.detected_stems.includes(s)),
-          ]
+          ...savedMeta.detected_stems.filter((s) => availableStems.has(s)),
+          ...[...availableStems.keys()].filter((s) => !savedMeta.detected_stems.includes(s)),
+        ]
         : [...availableStems.keys()];
 
       for (const stem of orderedNames) {
@@ -507,9 +507,9 @@ export function StudioPanel({
                     onClick={() => setSepMode("fast")}
                     className={`rounded px-2 py-1 font-medium transition-colors ${
                       sepMode === "fast"
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                      }`}
                     title="Fast native 6-stem htdemucs_6s (vocals, drums, bass, guitar, piano, other)"
                   >
                     Fast 6-Stem
@@ -520,9 +520,9 @@ export function StudioPanel({
                     onClick={() => setSepMode("studio")}
                     className={`rounded px-2 py-1 font-medium transition-colors ${
                       sepMode === "studio"
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                      }`}
                     title="Dual-model HD ensemble (slower, max quality): htdemucs_ft (vocals/drums/bass) + htdemucs_6s (guitar/piano) + bleed gate"
                   >
                     Studio HD
@@ -621,17 +621,15 @@ export function StudioPanel({
                 return (
                   <div
                     key={name}
-                    className={`flex items-center gap-3 rounded-lg border border-border/40 bg-surface-1 px-3 py-2 transition-all ${
-                      state.muted ? "opacity-50" : "opacity-100"
-                    }`}
+                    className={`flex items-center gap-3 rounded-lg border border-border/40 bg-surface-1 px-3 py-2 transition-all ${state.muted ? "opacity-50" : "opacity-100"
+                      }`}
                   >
                     <button
                       type="button"
-                      className={`flex size-7 items-center justify-center rounded-md border text-xs font-semibold transition-colors ${
-                        state.muted
-                          ? "border-destructive/40 bg-destructive/10 text-destructive"
-                          : "border-border text-muted-foreground hover:bg-surface-2 hover:text-foreground"
-                      }`}
+                      className={`flex size-7 items-center justify-center rounded-md border text-xs font-semibold transition-colors ${state.muted
+                        ? "border-destructive/40 bg-destructive/10 text-destructive"
+                        : "border-border text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+                        }`}
                       aria-label={`${state.muted ? "Unmute" : "Mute"} ${STEM_LABELS[name]}`}
                       title={state.muted ? "Unmute track" : "Mute track"}
                       onClick={() => {
@@ -649,11 +647,10 @@ export function StudioPanel({
 
                     <button
                       type="button"
-                      className={`flex size-7 items-center justify-center rounded-md border text-xs font-bold transition-colors ${
-                        isSolo
-                          ? "border-amber-500 bg-amber-500/20 text-amber-400"
-                          : "border-border text-muted-foreground hover:bg-surface-2 hover:text-foreground"
-                      }`}
+                      className={`flex size-7 items-center justify-center rounded-md border text-xs font-bold transition-colors ${isSolo
+                        ? "border-amber-500 bg-amber-500/20 text-amber-400"
+                        : "border-border text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+                        }`}
                       aria-label={`Solo ${STEM_LABELS[name]}`}
                       title="Solo this instrument"
                       onClick={() => {
