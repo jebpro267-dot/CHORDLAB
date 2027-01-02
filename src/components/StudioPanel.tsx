@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { useAuth } from "@/lib/auth";
 import { deleteAudio, getAudio, putAudio } from "@/lib/audio-store";
 import {
   startCachedSeparation,
@@ -79,8 +80,17 @@ function saveStemMeta(songId: string, manifest: StemManifest | undefined): void 
  * real-time tempo stretching, pitch shifting, beat-synchronized metronome,
  * A-B section looping, and on-demand AI stem separation.
  */
-export function StudioPanel({ song }: { song: Song }) {
+export function StudioPanel({
+  song,
+  onPositionChange,
+}: {
+  song: Song;
+  onPositionChange?: (position: number, playing: boolean) => void;
+}) {
+  const auth = useAuth();
   const playerRef = useRef<StudioPlayer | null>(null);
+  const onPositionChangeRef = useRef(onPositionChange);
+  onPositionChangeRef.current = onPositionChange;
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -130,9 +140,12 @@ export function StudioPanel({ song }: { song: Song }) {
     playerRef.current = player;
     player.beats = song.analysis.beats;
     player.beatsPerBar = song.analysis.timeSignature || 4;
+    player.metronome = metronome;
+    player.countIn = countIn;
     player.onTick = (p) => {
       setPosition(p);
       setPlaying(player.playing);
+      onPositionChangeRef.current?.(p, player.playing);
     };
 
     const handlePauseStudio = () => {
@@ -224,6 +237,10 @@ export function StudioPanel({ song }: { song: Song }) {
   }
 
   async function separate() {
+    if (auth.isOfflineGuest) {
+      toast.error("Sign in to run server stem separation.");
+      return;
+    }
     const blob = await getAudio(song.id);
     if (!blob && !song.audioUrl) {
       toast.error("The audio for this song isn't saved on this device");

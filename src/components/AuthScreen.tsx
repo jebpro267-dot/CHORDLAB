@@ -1,73 +1,56 @@
 import { useState, type FormEvent } from "react";
-import { Check, Globe, LoaderCircle, Music2, RefreshCw, Server, UserRoundPlus } from "lucide-react";
+import { LoaderCircle, Music2, Server, UserRoundPlus } from "lucide-react";
 
 import { useAuth } from "@/lib/auth";
-import { getBackendBaseUrl, PERMANENT_BACKEND_URL, setBackendBaseUrl } from "@/lib/backend";
+import { getBackendBaseUrl, setBackendBaseUrl, validateBackendUrl } from "@/lib/backend";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-/**
- * Authentication screen component offering user login and account registration forms.
- * Manages form state, validation error display, and session initialization.
- *
- * @returns React JSX element rendering the authentication portal.
- */
 export function AuthScreen() {
-  const { signIn, register } = useAuth();
+  const { signIn, register, continueOffline } = useAuth();
   const [mode, setMode] = useState<"signin" | "register">("signin");
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getBackendBaseUrl());
   const [serverStatus, setServerStatus] = useState<string | null>(null);
   const [email, setEmail] = useState(() => {
     try {
-      return localStorage.getItem("chordlab-saved-email") || "jebin";
+      return localStorage.getItem("chordlab-saved-email") || "";
     } catch {
-      return "jebin";
+      return "";
     }
   });
-  const [password, setPassword] = useState(() => {
-    try {
-      return localStorage.getItem("chordlab-saved-password") || "jebpro@8898";
-    } catch {
-      return "jebpro@8898";
-    }
-  });
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  /**
-   * Handles submission of login or registration credentials to the backend API.
-   *
-   * @param event - Form submission event.
-   */
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
       if (mode === "register") {
-        await register(email, password);
+        await register(email.trim(), password);
       } else {
-        await signIn(email, password);
+        await signIn(email.trim(), password);
       }
       try {
-        localStorage.setItem("chordlab-saved-email", email);
-        localStorage.setItem("chordlab-saved-password", password);
+        localStorage.setItem("chordlab-saved-email", email.trim());
+        localStorage.removeItem("chordlab-saved-password");
       } catch {
         // ignore
       }
+      setPassword("");
       window.dispatchEvent(
         new CustomEvent("chordlab:show-welcome", {
           detail: {
             message:
               mode === "register"
                 ? "Welcome to ChordLab Studio!"
-                : `Welcome back, ${email.split("@")[0]}!`,
+                : `Welcome back, ${email.trim().split("@")[0]}!`,
           },
         }),
       );
-      setError("");
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : "Could not authenticate.";
       if (
@@ -76,7 +59,7 @@ export function AuthScreen() {
         msg.toLowerCase().includes("network request failed")
       ) {
         setError(
-          `Cannot reach backend server (${getBackendBaseUrl() || "relative / same-origin"}). Please check your internet or update the Server URL below.`
+          `Cannot reach backend server (${getBackendBaseUrl() || "same-origin"}). Check your connection or configure a Server URL below.`,
         );
         setShowServerConfig(true);
       } else {
@@ -98,7 +81,7 @@ export function AuthScreen() {
           {mode === "register" ? "Create your account" : "Sign in to your library"}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Your song library stays on this device. Your account keeps your sign-in active.
+          Your song library stays on this device. Sign in to use server AI analysis and stems.
         </p>
 
         <div className="mt-6 grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1">
@@ -133,7 +116,7 @@ export function AuthScreen() {
               id="account-email"
               type={mode === "register" ? "email" : "text"}
               autoComplete={mode === "register" ? "email" : "username"}
-              placeholder={mode === "register" ? "you@example.com" : "e.g. jebin or you@example.com"}
+              placeholder={mode === "register" ? "you@example.com" : "you@example.com"}
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               required
@@ -170,7 +153,6 @@ export function AuthScreen() {
             {busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}
           </Button>
 
-          {/* Server Connection Configuration */}
           <div className="pt-2">
             <button
               type="button"
@@ -180,7 +162,10 @@ export function AuthScreen() {
               <span className="flex items-center gap-1.5 truncate">
                 <Server className="size-3.5 text-primary" />
                 <span className="truncate">
-                  Server: <span className="font-mono text-[11px] text-foreground">{getBackendBaseUrl() || "Default (Same-Origin)"}</span>
+                  Server:{" "}
+                  <span className="font-mono text-[11px] text-foreground">
+                    {getBackendBaseUrl() || "Same-Origin"}
+                  </span>
                 </span>
               </span>
               <span className="text-[11px] font-medium text-primary">
@@ -191,30 +176,34 @@ export function AuthScreen() {
             {showServerConfig && (
               <div className="mt-2 space-y-2 rounded-lg border border-border/60 bg-surface-2 p-3 text-xs">
                 <Label htmlFor="custom-server-url" className="text-[11px] text-muted-foreground">
-                  Backend API URL (Cloudflare Tunnel, LAN IP, or Remote Domain)
+                  Backend API URL (HTTPS required in release builds)
                 </Label>
                 <div className="flex gap-2">
                   <Input
                     id="custom-server-url"
                     type="url"
-                    placeholder="https://...trycloudflare.com or http://192.168.x.x:8000"
+                    placeholder="https://api.yourdomain.com"
                     value={serverUrlInput}
                     onChange={(e) => {
                       setServerUrlInput(e.target.value);
                       setServerStatus(null);
                     }}
-                    className="h-8 text-xs font-mono"
+                    className="h-8 font-mono text-xs"
                   />
                   <Button
                     type="button"
                     size="sm"
                     className="h-8 text-xs"
                     onClick={async () => {
-                      const url = serverUrlInput.trim().replace(/\/+$/, "");
-                      setBackendBaseUrl(url);
+                      const check = validateBackendUrl(serverUrlInput);
+                      if (!check.ok) {
+                        setServerStatus(check.error);
+                        return;
+                      }
+                      setBackendBaseUrl(check.url);
                       setServerStatus("Testing connection...");
                       try {
-                        const target = url ? `${url}/health` : "/health";
+                        const target = check.url ? `${check.url}/health` : "/health";
                         const res = await fetch(target, { signal: AbortSignal.timeout(6000) });
                         if (res.ok) {
                           setServerStatus("Connected (HTTP 200 OK)");
@@ -233,34 +222,20 @@ export function AuthScreen() {
                 {serverStatus && (
                   <p
                     className={`text-[11px] font-medium ${
-                      serverStatus.includes("Connected")
-                        ? "text-emerald-400"
-                        : "text-amber-400"
+                      serverStatus.includes("Connected") ? "text-emerald-400" : "text-amber-400"
                     }`}
                   >
                     {serverStatus}
                   </p>
                 )}
-                <div className="flex justify-between pt-1 text-[11px] text-muted-foreground">
-                  <button
-                    type="button"
-                    className="hover:underline"
-                    onClick={() => {
-                      const tunnel = PERMANENT_BACKEND_URL;
-                      setServerUrlInput(tunnel);
-                      setBackendBaseUrl(tunnel);
-                      setServerStatus("Set to active Cloudflare tunnel");
-                    }}
-                  >
-                    Use active tunnel
-                  </button>
+                <div className="flex justify-end pt-1 text-[11px] text-muted-foreground">
                   <button
                     type="button"
                     className="hover:underline"
                     onClick={() => {
                       setServerUrlInput("");
                       setBackendBaseUrl("");
-                      setServerStatus("Reset to default");
+                      setServerStatus("Reset to same-origin default");
                     }}
                   >
                     Reset default
@@ -273,28 +248,11 @@ export function AuthScreen() {
           <div className="pt-2 text-center">
             <button
               type="button"
-              onClick={() => {
-                const guestAccount = {
-                  id: "guest-local",
-                  email: "guest@chordlab.local",
-                  role: "user" as const,
-                };
-                localStorage.setItem("chordlab-user-account", JSON.stringify(guestAccount));
-                window.location.reload();
-              }}
-              className="text-xs text-muted-foreground hover:text-foreground transition underline"
+              onClick={() => continueOffline()}
+              className="text-xs text-muted-foreground underline transition hover:text-foreground"
             >
-              Skip sign-in and continue as Guest
+              Continue offline (on-device analysis &amp; local library)
             </button>
-          </div>
-
-          <div className="pt-3 border-t border-white/5 text-center">
-            <a
-              href="/admin/index.html"
-              className="inline-flex items-center gap-1.5 text-xs text-amber-400/80 hover:text-amber-400 transition"
-            >
-              Are you an administrator? Open Admin Portal &rarr;
-            </a>
           </div>
         </form>
       </section>

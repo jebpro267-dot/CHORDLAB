@@ -96,9 +96,8 @@ def model_status() -> dict[str, str]:
     }
 
 
-@lru_cache(maxsize=8)
-def _load_model(language: str = "auto") -> tuple[Any, list[str]]:
-    """Load the Keras chord model and its label list from disk."""
+@lru_cache(maxsize=4)
+def _load_model_by_path(model_path_str: str, labels_path_str: str) -> tuple[Any, list[str]]:
     try:
         import tensorflow as tf
     except ImportError as error:
@@ -106,10 +105,8 @@ def _load_model(language: str = "auto") -> tuple[Any, list[str]]:
             "TensorFlow is not installed; install backend/requirements-ml.txt"
         ) from error
 
-    model_p, labels_p = get_model_paths(language)
-    if not model_p.is_file() or not labels_p.is_file():
-        model_p, labels_p = MODEL_PATH, LABELS_PATH
-
+    model_p = Path(model_path_str)
+    labels_p = Path(labels_path_str)
     if not model_p.is_file() or not labels_p.is_file():
         raise RuntimeError(
             "The TensorFlow chord model is not trained; run "
@@ -123,6 +120,14 @@ def _load_model(language: str = "auto") -> tuple[Any, list[str]]:
     if not isinstance(labels, list) or model.output_shape[-1] != len(labels):
         raise RuntimeError("The chord model and its label file do not match")
     return model, labels
+
+
+def _load_model(language: str = "auto") -> tuple[Any, list[str]]:
+    """Load the Keras chord model keyed by resolved path (avoids duplicate loads for aliases)."""
+    model_p, labels_p = get_model_paths(language)
+    if not model_p.is_file() or not labels_p.is_file():
+        model_p, labels_p = MODEL_PATH, LABELS_PATH
+    return _load_model_by_path(str(model_p.resolve()), str(labels_p.resolve()))
 
 
 def decode_audio_mono(audio: bytes, target_sr: int = SAMPLE_RATE) -> tuple[Any, int, float]:
@@ -547,7 +552,6 @@ def analyze_audio(
 
     # 1. CQT acoustic template + bass-root alignment score per window
     templates, root_weights = _chord_template_matrix()
-    win_chroma = np.mean(windows[..., 0], axis=1)  # (n_windows, 12)
     # Center-weighted average across the window for crisper transitions
     weights_t = np.hanning(WINDOW_FRAMES).astype(np.float32)
     weights_t /= weights_t.sum()

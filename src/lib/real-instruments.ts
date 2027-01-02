@@ -29,12 +29,27 @@ export function midiToNoteName(midi: number): string {
   return `${NOTE_NAMES[noteIndex] ?? "C"}${octave}`;
 }
 
+const ENHARMONIC_FLATS: Record<string, string> = {
+  "C#": "Db",
+  "D#": "Eb",
+  "F#": "Gb",
+  "G#": "Ab",
+  "A#": "Bb",
+};
+
+export function normalizeFlatNoteName(raw: string): string {
+  const letter = raw.charAt(0).toUpperCase();
+  const accidental = raw.length > 1 ? raw.charAt(1).toLowerCase() : "";
+  const normalized = `${letter}${accidental}`;
+  return ENHARMONIC_FLATS[normalized] ?? normalized;
+}
+
 export function noteNameToMidi(name: string): number {
   const match = name.match(/^([A-Ga-g][b#]?)(-?\d+)$/);
-  if (!match) return 60; // C4 default
-  const noteStr = match[1]?.toUpperCase() ?? "C";
+  if (!match || !match[1]) return 60; // C4 default
+  const noteStr = normalizeFlatNoteName(match[1]);
   const octave = parseInt(match[2] ?? "4", 10);
-  const noteIndex = NOTE_NAMES.indexOf(noteStr === "C#" ? "Db" : noteStr === "D#" ? "Eb" : noteStr === "F#" ? "Gb" : noteStr === "G#" ? "Ab" : noteStr === "A#" ? "Bb" : noteStr);
+  const noteIndex = NOTE_NAMES.indexOf(noteStr);
   return (octave + 1) * 12 + (noteIndex >= 0 ? noteIndex : 0);
 }
 
@@ -80,21 +95,13 @@ export async function preloadSoundfont(
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
 
-      // Parse MIDI.Soundfont.{name} = { ... } format
-      let dataObj: Record<string, string> = {};
-      try {
-        const MIDI = { Soundfont: {} as Record<string, Record<string, string>> };
-        const parserFn = new Function("MIDI", text + "\nreturn MIDI.Soundfont;");
-        const soundfonts = parserFn(MIDI) as Record<string, Record<string, string>>;
-        dataObj = soundfonts[soundfontName] || {};
-      } catch {
-        // Safe regex fallback if new Function is restricted
-        const regex = /"([A-Ga-g][b#]?-?\d+)":\s*"(data:audio\/mp3;base64,[^"]+)"/g;
-        let match: RegExpExecArray | null;
-        while ((match = regex.exec(text)) !== null) {
-          if (match[1] && match[2]) {
-            dataObj[match[1]] = match[2];
-          }
+      // Safe regex extraction — zero dynamic code execution (new Function removed in Phase 1).
+      const dataObj: Record<string, string> = {};
+      const regex = /"([A-Ga-g][b#]?-?\d+)":\s*"(data:audio\/mp3;base64,[^"]+)"/g;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(text)) !== null) {
+        if (match[1] && match[2]) {
+          dataObj[match[1]] = match[2];
         }
       }
 

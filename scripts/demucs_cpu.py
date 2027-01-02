@@ -8,19 +8,20 @@ import soundfile as sf
 import torch
 import torchaudio
 
-# Add bundled ffmpeg to PATH if available from imageio_ffmpeg
-try:
-    import imageio_ffmpeg
+# Add bundled ffmpeg to PATH if available from imageio_ffmpeg (Windows-only .exe shim)
+if os.name == "nt":
+    try:
+        import imageio_ffmpeg
 
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    ffmpeg_dir = os.path.dirname(ffmpeg_exe)
-    target_ffmpeg = os.path.join(ffmpeg_dir, "ffmpeg.exe")
-    if not os.path.exists(target_ffmpeg):
-        shutil.copyfile(ffmpeg_exe, target_ffmpeg)
-    if ffmpeg_dir not in os.environ.get("PATH", ""):
-        os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
-except Exception:
-    pass
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        ffmpeg_dir = os.path.dirname(ffmpeg_exe)
+        target_ffmpeg = os.path.join(ffmpeg_dir, "ffmpeg.exe")
+        if not os.path.exists(target_ffmpeg):
+            shutil.copyfile(ffmpeg_exe, target_ffmpeg)
+        if ffmpeg_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
 
 
 def load_audio(path: str, *args, **kwargs):

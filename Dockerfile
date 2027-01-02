@@ -44,9 +44,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install PyTorch CPU wheels first to keep the Docker image lightweight (~200MB vs ~3GB CUDA)
+# Install PyTorch CPU wheels first (bounded major version for reproducible builds)
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+    pip install --no-cache-dir "torch>=2.2,<3" "torchaudio>=2.2,<3" --index-url https://download.pytorch.org/whl/cpu
 
 # Install Python requirements
 COPY backend/requirements.txt ./backend/
@@ -63,6 +63,12 @@ COPY --from=frontend-builder /app/dist ./dist
 COPY backend ./backend
 COPY scripts ./scripts
 COPY src/lib/tanglish-lexicon.json ./src/lib/tanglish-lexicon.json
+
+# Run as a non-root system user with writable runtime data directory
+RUN useradd --system --create-home --shell /usr/sbin/nologin chordlab && \
+    mkdir -p /app/backend/data && \
+    chown -R chordlab:chordlab /app/backend/data
+USER chordlab
 
 # Expose port (default 8000)
 EXPOSE 8000

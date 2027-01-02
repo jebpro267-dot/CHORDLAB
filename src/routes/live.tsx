@@ -45,6 +45,7 @@ function LivePage() {
   const latestRef = useRef("N");
   const tapsRef = useRef<number[]>([]);
   const countRef = useRef(0);
+  const mountedRef = useRef(true);
   const [instrument, setInstrument] = useInstrument();
   const [running, setRunning] = useState(false);
   const [chord, setChord] = useState("—");
@@ -54,7 +55,14 @@ function LivePage() {
   const [division, setDivision] = useState<1 | 2>(1);
   const [pulse, setPulse] = useState(0);
 
-  useEffect(() => () => detectorRef.current?.stop(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      detectorRef.current?.stop();
+      detectorRef.current = null;
+    };
+  }, []);
 
   // Beat clock: commits whatever chord is being heard on every beat / half beat.
   useEffect(() => {
@@ -97,10 +105,15 @@ function LivePage() {
       const d = new LiveChordDetector();
       detectorRef.current = d;
       await d.start((label, c) => {
+        if (!mountedRef.current) return;
         latestRef.current = label;
         setChord(label === "N" ? "—" : label);
         setChroma(Array.from(c));
       });
+      if (!mountedRef.current) {
+        d.stop();
+        return;
+      }
       countRef.current = 0;
       setGrid([]);
       setRunning(true);

@@ -1,27 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-import base64
+import contextlib
 import hashlib
-import hmac
 import importlib.util
 import json
 import os
 import re
 import secrets
-import sqlite3
-import subprocess
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
-import zipfile
+from typing import Any
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,91 +27,61 @@ from pydantic import BaseModel, Field, HttpUrl
 from starlette.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 
+from backend.core.config import (
+    ADMIN_SESSION_TTL_SECONDS,
+    AUDIO_CACHE_MAX_AGE_SECONDS,
+    AUDIO_CACHE_MAX_MB,
+    MAX_LYRICS_CHARS,
+    SESSION_TTL_SECONDS,
+    is_allowed_media_url,
+    parse_cors_origins,
+    sanitize_identifier,
+    validate_audio_magic,
+)
+from backend.core.jobs import DiskJobStore
+from backend.core.rate_limit import enforce_rate_limit
+from backend.core.security import (
+    DUMMY_PASSWORD_HASH,
+    extract_bearer_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
+
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 SETTINGS_PATH = ROOT / "backend" / "data" / "app_settings.json"
 DATABASE_PATH = Path(os.getenv("APP_DATABASE_PATH", ROOT / "backend" / "data" / "chordlab.sqlite3"))
-MAX_ANALYSIS_BYTES = 20 * 1024 * 1024
-MAX_SEPARATION_BYTES = 50 * 1024 * 1024
+JOBS_DIR = ROOT / "backend" / "data" / "jobs"
 SERVER_STARTED_AT = time.time()
-STEM_NAMES = ("vocals", "drums", "bass", "other")
 CHORDMINI_DEFAULT = "https://chordmini.me"
 CHORDS_DEFAULT = "https://chords.alday.dev/v1"
 TAMIL_RE = re.compile(r"[\u0b80-\u0bff]")
 HINDI_RE = re.compile(r"[\u0900-\u097f]")
 LRC_STAMP = re.compile(r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]")
 
-H_VOWELS = {
-    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
-    "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "अं": "an", "अः": "ah",
-}
-H_CONSONANTS = {
-    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
-    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
-    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
-    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
-    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
-    "य": "y", "र": "r", "ल": "l", "व": "v",
-    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
-}
-H_SIGNS = {
-    "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
-    "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h",
-}
+_JOB_STORE = DiskJobStore(JOBS_DIR)
 
-VOWELS = {
-    "அ": "a", "ஆ": "aa", "இ": "i", "ஈ": "ee", "உ": "u", "ஊ": "oo",
-    "எ": "e", "ஏ": "ae", "ஐ": "ai", "ஒ": "o", "ஓ": "oa", "ஔ": "au",
-}
-SIGNS = {
-    "ா": "aa", "ி": "i", "ீ": "ee", "ு": "u", "ூ": "oo", "ெ": "e",
-    "ே": "ae", "ை": "ai", "ொ": "o", "ோ": "oa", "ௌ": "au", "்": "",
-}
-CONSONANTS = {
-    "க": "k", "ங": "ng", "ச": "ch", "ஞ": "nj", "ட": "t", "ண": "n",
-    "த": "th", "ந": "n", "ப": "p", "ம": "m", "ய": "y", "ர": "r",
-    "ல": "l", "வ": "v", "ழ": "zh", "ள": "l", "ற": "r", "ன": "n",
-    "ஜ": "j", "ஶ": "sh", "ஷ": "sh", "ஸ": "s", "ஹ": "h",
-}
 
-try:
-    TANGLISH_LEXICON = json.loads((ROOT / "src/lib/tanglish-lexicon.json").read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError):
-    TANGLISH_LEXICON = {}
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _initialize_auth_database()
+    if os.getenv("DISABLE_STARTUP_WARMUP", "").lower() not in ("1", "true", "yes"):
+        threading.Thread(target=_warmup_ml_background, daemon=True).start()
+    yield
 
-app = FastAPI(title="ChordLab API", version="1.0.0")
-allowed_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,http://localhost",
-    ).split(",")
-    if origin.strip()
-]
+
+app = FastAPI(title="ChordLab API", version="1.1.0", lifespan=_lifespan)
+allowed_origins = parse_cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
+    expose_headers=["X-Detected-Stems", "Retry-After"],
 )
-
-
-@app.middleware("http")
-async def add_cors_pna_header(request, call_next):
-    if request.method == "OPTIONS":
-        response = await call_next(request)
-        response.headers["Access-Control-Allow-Private-Network"] = "true"
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        response.headers["Access-Control-Allow-Headers"] = "*"
-        response.headers["Access-Control-Allow-Methods"] = "*"
-        return response
-    response = await call_next(request)
-    response.headers["Access-Control-Allow-Private-Network"] = "true"
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    return response
 
 
 
@@ -128,11 +96,16 @@ class LyricsLookup(BaseModel):
 
 
 class RomanizeRequest(BaseModel):
-    lyrics: str = Field(min_length=1)
+    lyrics: str = Field(min_length=1, max_length=MAX_LYRICS_CHARS)
     style: str = Field(pattern="^(hinglish|tanglish|auto|english)$")
 
 
 class UserCredentials(BaseModel):
+    email: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginCredentials(BaseModel):
     email: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
 
@@ -272,13 +245,13 @@ class AppSettings(BaseModel):
 
 class AdminCreateUser(BaseModel):
     identifier: str = Field(min_length=2, max_length=254)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     role: str = Field(default="user", pattern="^(user|admin)$")
 
 
 class AdminUpdateUser(BaseModel):
     role: str | None = Field(default=None, pattern="^(user|admin)$")
-    password: str | None = Field(default=None, min_length=6, max_length=128)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 def load_app_settings() -> AppSettings:
@@ -319,81 +292,35 @@ def save_app_settings(settings: AppSettings) -> AppSettings:
 
 
 def _connect_database() -> sqlite3.Connection:
-    """Establish and configure an SQLite database connection.
-
-    Ensures the parent directory exists, connects to SQLite with a 10-second
-    busy timeout, sets the row factory to `sqlite3.Row` for dict-like
-    column access, and enables foreign key constraints.
-
-    Returns:
-        sqlite3.Connection: The configured SQLite connection.
-    """
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DATABASE_PATH, timeout=10)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA journal_mode = WAL")
     return connection
 
 
-def _hash_password(password: str) -> str:
-    """Securely hash a plaintext password using PBKDF2-HMAC-SHA256.
-
-    Generates a cryptographically random 16-byte salt, applies 420,000 iterations
-    of PBKDF2 with SHA-256 (following modern OWASP guidelines), and encodes the
-    parameters into a standardized delimited string.
-
-    Args:
-        password: The plaintext password string to hash.
-
-    Returns:
-        str: Delimited string with algorithm, iteration count, base64 salt, and base64 hash.
-    """
-    salt = secrets.token_bytes(16)
-    iterations = 420_000
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
-    return "$".join((
-        "pbkdf2_sha256",
-        str(iterations),
-        base64.b64encode(salt).decode(),
-        base64.b64encode(digest).decode(),
-    ))
-
-
-def _verify_password(password: str, stored: str) -> bool:
-    """Verify a plaintext password against a stored PBKDF2 password hash.
-
-    Parses the algorithm, iteration count, salt, and expected hash from the stored
-    string, re-computes the hash using the candidate password, and compares them
-    using constant-time string comparison (`hmac.compare_digest`) to prevent timing attacks.
-
-    Args:
-        password: The plaintext candidate password provided during login.
-        stored: The previously computed hash string stored in the database.
-
-    Returns:
-        bool: True if the password matches, False otherwise.
-    """
+@contextlib.contextmanager
+def _db():
+    connection = _connect_database()
     try:
-        algorithm, rounds, salt, expected = stored.split("$", 3)
-        if algorithm != "pbkdf2_sha256":
-            return False
-        digest = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), base64.b64decode(salt), int(rounds)
-        )
-        return hmac.compare_digest(base64.b64encode(digest).decode(), expected)
-    except (ValueError, TypeError):
-        return False
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+_hash_password = hash_password
+_verify_password = verify_password
 
 
 def _initialize_auth_database() -> None:
-    """Initialize SQLite database tables and default administrator account.
-
-    Creates the `accounts` and `sessions` tables if they do not already exist.
-    If `ADMIN_PASSWORD` and `ADMIN_USERNAME` environment variables are present and
-    no admin account exists in the database, automatically provisions the initial
-    administrator credentials.
-    """
-    with _connect_database() as connection:
+    """Create/migrate SQLite tables once at startup and seed initial admin ONLY if none exists."""
+    now = int(time.time())
+    with _db() as connection:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS accounts (
                 id TEXT PRIMARY KEY,
@@ -408,95 +335,75 @@ def _initialize_auth_database() -> None:
             """CREATE TABLE IF NOT EXISTS sessions (
                 token_hash TEXT PRIMARY KEY,
                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expires_at INTEGER
             )"""
         )
-        admin_password = os.getenv("ADMIN_PASSWORD", "jebpro@8898")
-        admin_username = os.getenv("ADMIN_USERNAME", "jebin").strip()
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS audio_files (
+                file_name TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )"""
+        )
+        # Safe non-destructive migration for pre-Phase-1 DBs lacking sessions.expires_at
+        cols = {row["name"] for row in connection.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "expires_at" not in cols:
+            connection.execute("ALTER TABLE sessions ADD COLUMN expires_at INTEGER")
+        connection.execute(
+            "UPDATE sessions SET expires_at = ? WHERE expires_at IS NULL",
+            (now + SESSION_TTL_SECONDS,),
+        )
+        connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+
+        # Seed initial admin ONLY when no admin exists AND ADMIN_PASSWORD is explicitly configured.
+        # Never overwrite an existing admin's password or username!
+        admin_password = os.getenv("ADMIN_PASSWORD", "")
+        admin_username = os.getenv("ADMIN_USERNAME", "").strip()
         if admin_password and admin_username:
             existing_admin = connection.execute(
-                "SELECT id, username, password_hash FROM accounts WHERE kind = 'admin' LIMIT 1"
+                "SELECT id FROM accounts WHERE kind = 'admin' LIMIT 1"
             ).fetchone()
             if existing_admin is None:
                 connection.execute(
                     "INSERT INTO accounts (id, kind, username, password_hash) VALUES (?, 'admin', ?, ?)",
                     (secrets.token_hex(16), admin_username, _hash_password(admin_password)),
                 )
-            elif (
-                existing_admin["username"] != admin_username
-                or not _verify_password(admin_password, existing_admin["password_hash"])
-            ):
-                connection.execute(
-                    "UPDATE accounts SET username = ?, password_hash = ? WHERE id = ?",
-                    (admin_username, _hash_password(admin_password), existing_admin["id"]),
-                )
 
 
-def _issue_session(account_id: str, replace_existing: bool = False) -> str:
-    """Issue a new bearer session token for an authenticated account.
-
-    Generates a secure random 36-byte URL-safe string token, stores its SHA-256
-    hash in the sessions table (to prevent token theft if the database is leaked),
-    and optionally invalidates previous sessions for that account.
-
-    Args:
-        account_id: The unique primary key ID of the authenticated account.
-        replace_existing: If True, deletes all prior sessions for this account.
-
-    Returns:
-        str: The unhashed plaintext bearer token to return to the client.
-    """
+def _issue_session(account_id: str, replace_existing: bool = False, is_admin: bool = False) -> str:
+    """Issue an expiring, revocable bearer session token (stored SHA-256 hashed in SQLite)."""
     token = secrets.token_urlsafe(36)
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    with _connect_database() as connection:
+    token_hash = hash_token(token)
+    now = int(time.time())
+    ttl = ADMIN_SESSION_TTL_SECONDS if is_admin else SESSION_TTL_SECONDS
+    with _db() as connection:
+        connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         if replace_existing:
             connection.execute("DELETE FROM sessions WHERE account_id = ?", (account_id,))
         connection.execute(
-            "INSERT INTO sessions (token_hash, account_id) VALUES (?, ?)",
-            (token_hash, account_id),
+            "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)",
+            (token_hash, account_id, now + ttl),
         )
     return token
 
 
 def _account_for_token(token: str) -> sqlite3.Row | None:
-    """Look up an account associated with a given plaintext bearer token.
-
-    Hashes the incoming bearer token with SHA-256 and queries the database
-    by joining `sessions` and `accounts`.
-
-    Args:
-        token: The plaintext bearer token passed in the Authorization header.
-
-    Returns:
-        sqlite3.Row | None: The matching account record, or None if invalid or expired.
-    """
-    _initialize_auth_database()
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    with _connect_database() as connection:
+    """Look up an active, non-expired session account without re-running migrations or PBKDF2."""
+    token_hash = hash_token(token)
+    now = int(time.time())
+    with _db() as connection:
         return connection.execute(
             """SELECT accounts.id, accounts.kind, accounts.email, accounts.username
                FROM sessions JOIN accounts ON accounts.id = sessions.account_id
-               WHERE sessions.token_hash = ?""",
-            (token_hash,),
+               WHERE sessions.token_hash = ? AND (sessions.expires_at IS NULL OR sessions.expires_at > ?)""",
+            (token_hash, now),
         ).fetchone()
 
 
 def require_account(authorization: str | None = Header(default=None)) -> sqlite3.Row:
-    """FastAPI dependency to extract and validate the current account from Authorization header.
-
-    Expects an `Authorization: Bearer <token>` header, verifies the token against
-    active sessions in SQLite, and returns the account row.
-
-    Args:
-        authorization: The Authorization HTTP header string.
-
-    Returns:
-        sqlite3.Row: The authenticated account database row.
-
-    Raises:
-        HTTPException: 401 Unauthorized if the header is missing, malformed, or session invalid.
-    """
-    token = authorization.removeprefix("Bearer ") if authorization else ""
+    """Require a valid, non-expired 'Authorization: Bearer <token>' session."""
+    token = extract_bearer_token(authorization)
     if not token:
         raise HTTPException(401, "Sign in to continue")
     account = _account_for_token(token)
@@ -506,38 +413,17 @@ def require_account(authorization: str | None = Header(default=None)) -> sqlite3
 
 
 def require_admin(account: sqlite3.Row = Depends(require_account)) -> sqlite3.Row:
-    """FastAPI dependency ensuring the requesting user has administrator privileges.
-
-    Args:
-        account: The authenticated account row provided by `require_account`.
-
-    Returns:
-        sqlite3.Row: The admin account database row.
-
-    Raises:
-        HTTPException: 403 Forbidden if the account role is not 'admin'.
-    """
+    """Ensure the authenticated account holds administrator privileges."""
     if account["kind"] != "admin":
         raise HTTPException(403, "Administrator access required")
     return account
 
 
-def require_user(authorization: str | None = Header(default=None)) -> sqlite3.Row | dict:
-    """FastAPI dependency ensuring the requesting user has user or admin privileges,
-    or falls back to an anonymous guest user if not explicitly signed in.
-    """
-    if authorization:
-        token = authorization.removeprefix("Bearer ").strip()
-        if token:
-            account = _account_for_token(token)
-            if account and account["kind"] in ("user", "admin"):
-                return account
-    return {
-        "id": "guest-local",
-        "kind": "user",
-        "email": "guest@chordlab.local",
-        "username": "Guest User",
-    }
+def require_user(account: sqlite3.Row = Depends(require_account)) -> sqlite3.Row:
+    """Require an authenticated user or admin account (guest bypass removed in Phase 1)."""
+    if account["kind"] not in ("user", "admin"):
+        raise HTTPException(403, "User access required")
+    return account
 
 
 
@@ -663,109 +549,74 @@ async def health() -> dict[str, str]:
 
 
 @app.post("/api/auth/register")
-async def register_user(credentials: UserCredentials) -> dict:
-    """Register a new user account with email and password.
-
-    Validates email format, verifies uniqueness in the database, securely hashes
-    the password with PBKDF2-SHA256, and returns a new session bearer token.
-
-    Args:
-        credentials: UserCredentials containing email and password.
-
-    Returns:
-        dict: Session payload with bearer token and account details.
-
-    Raises:
-        HTTPException: 422 if email format is invalid, 409 if email already registered.
-    """
+async def register_user(request: Request, credentials: UserCredentials) -> dict:
+    """Register a new user account with email and password."""
+    enforce_rate_limit(request, "auth_register", limit=10, window_seconds=300)
     email = credentials.email.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise HTTPException(422, "Enter a valid email address")
-    _initialize_auth_database()
     account_id = secrets.token_hex(16)
     try:
-        with _connect_database() as connection:
+        with _db() as connection:
             connection.execute(
                 "INSERT INTO accounts (id, kind, email, password_hash) VALUES (?, 'user', ?, ?)",
                 (account_id, email, _hash_password(credentials.password)),
             )
+            account = connection.execute(
+                "SELECT id, kind, email, username FROM accounts WHERE id = ?", (account_id,)
+            ).fetchone()
     except sqlite3.IntegrityError as error:
         raise HTTPException(409, "An account with this email already exists") from error
-    with _connect_database() as connection:
-        account = connection.execute(
-            "SELECT id, kind, email, username FROM accounts WHERE id = ?", (account_id,)
-        ).fetchone()
-    return _session_response(account, _issue_session(account_id))
+    return _session_response(account, _issue_session(account_id, is_admin=False))
 
 
 @app.post("/api/auth/login")
-async def login_user(credentials: UserCredentials) -> dict:
-    """Authenticate an existing user or admin with email or username and password.
-
-    Validates credentials against stored PBKDF2 password hashes and creates a new session.
-
-    Args:
-        credentials: UserCredentials containing email or username and password.
-
-    Returns:
-        dict: Session payload with bearer token and account details.
-
-    Raises:
-        HTTPException: 401 Unauthorized if email/username or password does not match.
-    """
-    _initialize_auth_database()
+async def login_user(request: Request, credentials: LoginCredentials) -> dict:
+    """Authenticate an existing user or admin with email or username and password."""
+    enforce_rate_limit(request, "auth_login", limit=15, window_seconds=300)
     identifier = credentials.email.strip().lower()
-    with _connect_database() as connection:
+    with _db() as connection:
         account = connection.execute(
             """SELECT id, kind, email, username, password_hash FROM accounts
                WHERE (lower(COALESCE(email, '')) = ? OR lower(COALESCE(username, '')) = ?) LIMIT 1""",
             (identifier, identifier),
         ).fetchone()
-    if account is None or not _verify_password(credentials.password, account["password_hash"]):
+    # Burn comparable PBKDF2 time when account is missing to mitigate timing enumeration.
+    if account is None:
+        _verify_password(credentials.password, DUMMY_PASSWORD_HASH)
         raise HTTPException(401, "Email or password is incorrect")
-    return _session_response(account, _issue_session(account["id"]))
+    if not _verify_password(credentials.password, account["password_hash"]):
+        raise HTTPException(401, "Email or password is incorrect")
+    is_admin = account["kind"] == "admin"
+    return _session_response(
+        account,
+        _issue_session(account["id"], replace_existing=is_admin, is_admin=is_admin),
+    )
 
 
 @app.post("/api/admin/login")
-async def login_admin(credentials: AdminCredentials) -> dict:
-    """Authenticate the system administrator using username and password.
-
-    Verifies against the admin credentials provisioned from environment variables,
-    invalidating any prior admin sessions to enforce single active session security.
-
-    Args:
-        credentials: AdminCredentials containing username and password.
-
-    Returns:
-        dict: Session payload with admin bearer token and identity.
-
-    Raises:
-        HTTPException: 503 if ADMIN_PASSWORD is unset, 401 if credentials incorrect.
-    """
-    _initialize_auth_database()
-    if not os.getenv("ADMIN_PASSWORD", "jebpro@8898"):
-        raise HTTPException(503, "Set ADMIN_PASSWORD on the FastAPI server before admin sign-in")
-    username = credentials.username.strip()
-    with _connect_database() as connection:
+async def login_admin(request: Request, credentials: AdminCredentials) -> dict:
+    """Authenticate an administrator using username and password (single active session)."""
+    enforce_rate_limit(request, "admin_login", limit=10, window_seconds=300)
+    username = credentials.username.strip().lower()
+    with _db() as connection:
         account = connection.execute(
-            "SELECT id, kind, email, username, password_hash FROM accounts WHERE kind = 'admin' AND username = ?",
+            "SELECT id, kind, email, username, password_hash FROM accounts WHERE kind = 'admin' AND lower(COALESCE(username, '')) = ? LIMIT 1",
             (username,),
         ).fetchone()
-    if account is None or not _verify_password(credentials.password, account["password_hash"]):
+        any_admin = connection.execute("SELECT 1 FROM accounts WHERE kind = 'admin' LIMIT 1").fetchone()
+    if any_admin is None:
+        raise HTTPException(503, "No administrator account exists. Set ADMIN_USERNAME and ADMIN_PASSWORD and restart.")
+    if account is None:
+        _verify_password(credentials.password, DUMMY_PASSWORD_HASH)
         raise HTTPException(401, "Username or password is incorrect")
-    return _session_response(account, _issue_session(account["id"], replace_existing=True))
+    if not _verify_password(credentials.password, account["password_hash"]):
+        raise HTTPException(401, "Username or password is incorrect")
+    return _session_response(account, _issue_session(account["id"], replace_existing=True, is_admin=True))
 
 
 @app.get("/api/auth/me")
 async def current_user(account: sqlite3.Row = Depends(require_user)) -> dict:
-    """Retrieve identity and profile details of the currently authenticated user.
-
-    Args:
-        account: Authenticated account dependency row.
-
-    Returns:
-        dict: Dictionary containing id, email, and role.
-    """
     return {"id": account["id"], "email": account["email"] or account["username"] or "user", "role": account["kind"]}
 
 
@@ -774,19 +625,10 @@ async def logout(
     authorization: str | None = Header(default=None),
     account: sqlite3.Row = Depends(require_account),
 ) -> dict[str, bool]:
-    """Invalidate and remove the caller's active bearer session token from SQLite.
-
-    Args:
-        authorization: Authorization header containing the active bearer token.
-        account: Authenticated account dependency row.
-
-    Returns:
-        dict[str, bool]: Acknowledgement dictionary `{"ok": True}`.
-    """
-    token = authorization.removeprefix("Bearer ") if authorization else ""
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    with _connect_database() as connection:
-        connection.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+    token = extract_bearer_token(authorization)
+    if token:
+        with _db() as connection:
+            connection.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_token(token),))
     return {"ok": True}
 
 
@@ -849,12 +691,14 @@ def _audio_cache_stats() -> tuple[list[dict], int]:
 @app.get("/api/admin/overview", dependencies=[Depends(require_admin)])
 async def admin_overview() -> dict:
     """Return summary KPIs for the admin overview dashboard."""
-    _initialize_auth_database()
     settings = load_app_settings()
-    with _connect_database() as connection:
+    now = int(time.time())
+    with _db() as connection:
         total_accounts = connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
         admin_accounts = connection.execute("SELECT COUNT(*) FROM accounts WHERE kind = 'admin'").fetchone()[0]
-        active_sessions = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        active_sessions = connection.execute(
+            "SELECT COUNT(*) FROM sessions WHERE expires_at IS NULL OR expires_at > ?", (now,)
+        ).fetchone()[0]
     cache_items, cache_bytes = _audio_cache_stats()
     features_map = settings.features.model_dump(mode="json")
     enabled_features = sum(1 for v in features_map.values() if v)
@@ -894,13 +738,14 @@ async def admin_overview() -> dict:
 @app.get("/api/admin/users", dependencies=[Depends(require_admin)])
 async def admin_list_users() -> dict:
     """List all user and admin accounts with active session counts."""
-    _initialize_auth_database()
-    with _connect_database() as connection:
+    now = int(time.time())
+    with _db() as connection:
         rows = connection.execute(
             """SELECT a.id, a.kind, a.email, a.username, a.created_at,
-                      (SELECT COUNT(*) FROM sessions s WHERE s.account_id = a.id) AS active_sessions
+                      (SELECT COUNT(*) FROM sessions s WHERE s.account_id = a.id AND (s.expires_at IS NULL OR s.expires_at > ?)) AS active_sessions
                FROM accounts a
-               ORDER BY a.kind ASC, a.created_at DESC"""
+               ORDER BY a.kind ASC, a.created_at DESC""",
+            (now,),
         ).fetchall()
     return {
         "users": [
@@ -920,14 +765,15 @@ async def admin_list_users() -> dict:
 @app.post("/api/admin/users", dependencies=[Depends(require_admin)])
 async def admin_create_user(data: AdminCreateUser) -> dict:
     """Create a new user or administrator account from the admin console."""
-    _initialize_auth_database()
     identifier = data.identifier.strip()
+    if any(ch.isspace() or ord(ch) < 32 for ch in identifier):
+        raise HTTPException(422, "Email or username must not contain spaces or control characters")
     is_email = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", identifier))
     email = identifier.lower() if is_email else None
     username = identifier if not is_email else None
     account_id = secrets.token_hex(16)
     try:
-        with _connect_database() as connection:
+        with _db() as connection:
             connection.execute(
                 "INSERT INTO accounts (id, kind, email, username, password_hash) VALUES (?, ?, ?, ?, ?)",
                 (account_id, data.role, email, username, _hash_password(data.password)),
@@ -952,14 +798,14 @@ async def admin_update_user(
     data: AdminUpdateUser,
     current_admin: sqlite3.Row = Depends(require_admin),
 ) -> dict:
-    """Update an account's role or reset its password."""
-    _initialize_auth_database()
-    with _connect_database() as connection:
+    """Update an account's role or reset its password (revokes active sessions on change)."""
+    with _db() as connection:
         target = connection.execute(
             "SELECT id, kind FROM accounts WHERE id = ?", (user_id,)
         ).fetchone()
         if target is None:
             raise HTTPException(404, "Account not found")
+        revoke = False
         if data.role is not None and data.role != target["kind"]:
             if target["id"] == current_admin["id"] and data.role != "admin":
                 raise HTTPException(400, "You cannot remove admin access from your own active account")
@@ -970,11 +816,15 @@ async def admin_update_user(
                 if admin_count <= 1:
                     raise HTTPException(400, "At least one administrator account must remain")
             connection.execute("UPDATE accounts SET kind = ? WHERE id = ?", (data.role, user_id))
+            revoke = True
         if data.password is not None:
             connection.execute(
                 "UPDATE accounts SET password_hash = ? WHERE id = ?",
                 (_hash_password(data.password), user_id),
             )
+            revoke = True
+        if revoke:
+            connection.execute("DELETE FROM sessions WHERE account_id = ?", (user_id,))
     return {"ok": True}
 
 
@@ -984,10 +834,9 @@ async def admin_delete_user(
     current_admin: sqlite3.Row = Depends(require_admin),
 ) -> dict:
     """Delete an account and cascade-revoke its sessions."""
-    _initialize_auth_database()
     if user_id == current_admin["id"]:
         raise HTTPException(400, "You cannot delete your own active administrator account")
-    with _connect_database() as connection:
+    with _db() as connection:
         target = connection.execute(
             "SELECT id, kind FROM accounts WHERE id = ?", (user_id,)
         ).fetchone()
@@ -1006,8 +855,7 @@ async def admin_delete_user(
 @app.post("/api/admin/users/{user_id}/revoke-sessions", dependencies=[Depends(require_admin)])
 async def admin_revoke_user_sessions(user_id: str) -> dict:
     """Revoke all active sessions for the given account."""
-    _initialize_auth_database()
-    with _connect_database() as connection:
+    with _db() as connection:
         cursor = connection.execute("DELETE FROM sessions WHERE account_id = ?", (user_id,))
     return {"ok": True, "revoked": cursor.rowcount}
 
@@ -1145,32 +993,26 @@ async def admin_health() -> dict:
     return {"checks": checks, "features": settings.features.model_dump(mode="json")}
 
 
-@app.post("/api/chordmini", dependencies=[Depends(require_user)])
+@app.post("/api/chordmini")
 async def chordmini(
+    request: Request,
     file: UploadFile = File(...),
     beatModel: str = Form(default="auto"),
     chordModel: str = Form(default="chord-cnn-lstm"),
+    account: sqlite3.Row = Depends(require_user),
 ) -> dict:
-    """Forward uploaded audio to remote ChordMini service for beat tracking and chord recognition.
-
-    Performs parallel requests for beat detection and chord recognition, normalizing results.
-
-    Args:
-        file: Multipart audio file upload.
-        beatModel: Beat detection model selection ('auto', 'madmom', 'beat-transformer').
-        chordModel: Chord recognition model selection ('chord-cnn-lstm').
-
-    Returns:
-        dict: Normalized beats and chord sequence predictions.
-    """
+    """Forward uploaded audio to remote ChordMini service for beat tracking and chord recognition."""
     require_feature("song_analysis")
     require_feature("chordmini_analysis")
+    enforce_rate_limit(request, "analysis", limit=20, window_seconds=300, subject=account["id"])
     max_bytes = load_app_settings().limits.max_analysis_mb * 1024 * 1024
     audio = await file.read(max_bytes + 1)
     if not audio:
         raise HTTPException(400, "Audio file is empty")
     if len(audio) > max_bytes:
         raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file.")
     if beatModel not in {"auto", "madmom", "beat-transformer"} or chordModel != "chord-cnn-lstm":
         raise HTTPException(400, "Unknown model requested")
 
@@ -1193,34 +1035,29 @@ async def chordmini(
     except (httpx.TimeoutException, asyncio.TimeoutError):
         return {"ok": False, "reason": "ChordMini timed out"}
     except Exception as error:
-        return {"ok": False, "reason": f"ChordMini could not analyse this audio: {error}"}
+        print(f"[/api/chordmini] error: {error}")
+        return {"ok": False, "reason": "ChordMini could not analyze this audio right now."}
 
 
-@app.post("/api/chord-model", dependencies=[Depends(require_user)])
+@app.post("/api/chord-model")
 async def chord_model(
+    request: Request,
     file: UploadFile = File(...),
     language: str = Form(default="auto"),
+    account: sqlite3.Row = Depends(require_user),
 ) -> dict:
-    """Analyze uploaded audio using fast Librosa chroma-STFT template matching.
-
-    Executes feature extraction and template matching in a background thread pool.
-    Runs in <0.5s with minimal RAM (<30MB) so it never causes cloud memory crashes or timeouts.
-
-    Args:
-        file: UploadFile containing raw audio data.
-        language: Language specialization ('english', 'hindi', 'tamil', or 'auto').
-
-    Returns:
-        dict: Detected chord segments with timestamps and confidence scores, plus beat/tempo estimation.
-    """
+    """Analyze uploaded audio with the 24-bin CQT+Bass CRNN TensorFlow model and Viterbi HMM."""
     require_feature("song_analysis")
     require_feature("tensorflow_analysis")
+    enforce_rate_limit(request, "analysis", limit=20, window_seconds=300, subject=account["id"])
     max_bytes = load_app_settings().limits.max_analysis_mb * 1024 * 1024
     audio = await file.read(max_bytes + 1)
     if not audio:
         raise HTTPException(400, "Audio file is empty")
     if len(audio) > max_bytes:
         raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file.")
 
     # Check SHA-256 analysis cache first for instant repeat analysis (<0.3s!)
     from backend.stem_engine import get_cached_analysis, save_cached_analysis, sha256_bytes
@@ -1360,216 +1197,70 @@ async def chord_catalog(label: str = "") -> dict:
     return {"ok": True, "chord": chord}
 
 
-def _dsp_separate_stems(source_path: Path, output_dir: Path) -> None:
-    """Fast, lightweight DSP separation fallback using butterworth filters and mid-side matrixing."""
-    try:
-        import soundfile as sf
-        import numpy as np
-        from scipy import signal
-
-        data, sr = sf.read(str(source_path), dtype="float32", always_2d=True)
-        if data.shape[1] == 1:
-            data = np.tile(data, (1, 2))
-        nyq = sr * 0.5
-
-        mid = (data[:, 0] + data[:, 1]) * 0.5
-
-        def bp(low: float, high: float, sig: np.ndarray) -> np.ndarray:
-            sos = signal.butter(4, [max(0.001, low / nyq), min(0.999, high / nyq)], btype="bandpass", output="sos")
-            return signal.sosfiltfilt(sos, sig)
-
-        def lp(cutoff: float, sig: np.ndarray) -> np.ndarray:
-            sos = signal.butter(4, min(0.999, cutoff / nyq), btype="lowpass", output="sos")
-            return signal.sosfiltfilt(sos, sig)
-
-        def hp(cutoff: float, sig: np.ndarray) -> np.ndarray:
-            sos = signal.butter(4, max(0.001, cutoff / nyq), btype="highpass", output="sos")
-            return signal.sosfiltfilt(sos, sig)
-
-        vocals_mono = bp(220.0, 3800.0, mid)
-        vocals = np.clip(np.stack([vocals_mono, vocals_mono], axis=-1), -1.0, 1.0)
-
-        bass_mono = lp(220.0, mid)
-        bass = np.clip(np.stack([bass_mono, bass_mono], axis=-1), -1.0, 1.0)
-
-        drums_mono = hp(4000.0, mid) * 0.6 + lp(90.0, mid) * 0.7
-        drums = np.clip(np.stack([drums_mono, drums_mono], axis=-1), -1.0, 1.0)
-
-        other = data - (vocals * 0.6 + bass * 0.7 + drums * 0.4)
-        other = np.clip(other, -1.0, 1.0)
-
-        output_dir.mkdir(parents=True, exist_ok=True)
-        sf.write(str(output_dir / "vocals.wav"), vocals, sr, subtype="PCM_16")
-        sf.write(str(output_dir / "bass.wav"), bass, sr, subtype="PCM_16")
-        sf.write(str(output_dir / "drums.wav"), drums, sr, subtype="PCM_16")
-        sf.write(str(output_dir / "other.wav"), other, sr, subtype="PCM_16")
-    except Exception as e:
-        print(f"DSP separation fallback error: {e}")
-
-
-def _separate_audio(audio: bytes, filename: str) -> tuple[bytes, list[str]]:
-    """Execute Demucs deep learning stem separation and keep ONLY genuinely detected instruments.
-
-    Runs `demucs_cpu.py` (with DSP fallback) to isolate the 4 core stems (vocals, drums,
-    bass, other), measures real acoustic presence and accompaniment instrument signatures,
-    and packages ONLY the detected instrument WAV files plus `manifest.json` into a ZIP.
-
-    Args:
-        audio: Raw bytes of the audio file to separate.
-        filename: Original filename used to preserve file extensions.
-
-    Returns:
-        tuple[bytes, list[str]]: Raw ZIP archive bytes and list of detected stem names.
-    """
-    from backend.stem_model import ACCOMPANIMENT_FILTERS, detect_present_stems_from_dir
-
-    with tempfile.TemporaryDirectory(prefix="chordlab-demucs-") as work_dir:
-        work = Path(work_dir)
-        wav_source = work / "input.wav"
-        source = wav_source
-        try:
-            import io
-            import soundfile as sf
-            import numpy as np
-            data, sr = sf.read(io.BytesIO(audio), dtype="float32", always_2d=True)
-            if data.shape[1] == 1:
-                data = np.tile(data, (1, 2))
-            sf.write(str(wav_source), data, sr, format="WAV", subtype="PCM_16")
-        except Exception:
-            ext = Path(filename or "").suffix.lower()
-            if not ext or ext not in (".wav", ".mp3", ".flac", ".ogg", ".m4a"):
-                ext = ".wav"
-            source = work / f"input{ext}"
-            source.write_bytes(audio)
-
-        output = work / "output"
-        model = os.getenv("DEMUCS_MODEL", "htdemucs")
-        script = ROOT / "scripts" / "demucs_cpu.py"
-        demucs_python = os.getenv("DEMUCS_PYTHON") or sys.executable or "python"
-
-        env = os.environ.copy()
-        try:
-            import imageio_ffmpeg
-            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-            ffmpeg_dir = os.path.dirname(ffmpeg_exe)
-            target_ffmpeg = os.path.join(ffmpeg_dir, "ffmpeg.exe")
-            if not os.path.exists(target_ffmpeg):
-                shutil.copyfile(ffmpeg_exe, target_ffmpeg)
-            env["PATH"] = ffmpeg_dir + os.pathsep + env.get("PATH", "")
-        except Exception:
-            pass
-
-        demucs_timeout = load_app_settings().limits.demucs_timeout_seconds
-        demucs_ok = False
-        try:
-            subprocess.run(
-                [demucs_python, str(script), "-n", model, "--shifts", "0", "--float32", "-o", str(output), str(source)],
-                check=True,
-                timeout=demucs_timeout,
-                capture_output=True,
-                text=True,
-                env=env,
-            )
-            demucs_ok = True
-        except Exception as error:
-            print(f"[Demucs] Notice: Demucs execution: {error}. Using DSP fallback.")
-
-        stems_dir = output / model
-        used_demucs = bool(demucs_ok and list(stems_dir.rglob("vocals.wav")))
-        if not used_demucs:
-            _dsp_separate_stems(source if source.exists() else wav_source, stems_dir)
-
-        analysis_source = source if source.exists() else wav_source
-        detection = detect_present_stems_from_dir(analysis_source, stems_dir, used_demucs=used_demucs)
-        detected_entries: list[dict] = detection["stems"]
-        detected_names: list[str] = detection["detected_stems"]
-
-        target_dir = stems_dir / "filtered"
-        target_dir.mkdir(parents=True, exist_ok=True)
-        archive_path = work / "stems.zip"
-
-        # Pre-load other.wav once if any accompaniment sub-instrument needs filtering
-        other_audio_cache = None
-        if any(e.get("is_sub") and not e.get("only_sub") for e in detected_entries):
-            other_matches = list(stems_dir.rglob("other.wav"))
-            if other_matches:
-                try:
-                    import soundfile as sf
-                    other_audio_cache = sf.read(str(other_matches[0]), dtype="float32")
-                except Exception:
-                    other_audio_cache = None
-
-        manifest_stems = []
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for entry in detected_entries:
-                stem_name = entry["name"]
-                src_path = Path(entry["path"])
-                out_path = src_path
-
-                # If multiple accompaniment instruments were detected inside other.wav,
-                # carve tailored bandpass stems; if only 1 was detected, keep full clean other.wav!
-                if entry.get("is_sub") and not entry.get("only_sub") and stem_name in ACCOMPANIMENT_FILTERS and other_audio_cache is not None:
-                    try:
-                        import numpy as np
-                        import soundfile as sf
-                        from scipy import signal
-
-                        data, sr = other_audio_cache
-                        nyq = sr * 0.5
-                        low, high = ACCOMPANIMENT_FILTERS[stem_name]
-                        sos = signal.butter(4, [max(0.001, low / nyq), min(0.99, high / nyq)], btype="bandpass", output="sos")
-                        filtered = signal.sosfiltfilt(sos, data, axis=0) if data.ndim > 1 else signal.sosfiltfilt(sos, data)
-                        filtered = np.clip(filtered, -1.0, 1.0)
-                        out_path = target_dir / f"{stem_name}.wav"
-                        sf.write(str(out_path), filtered, sr, subtype="PCM_16")
-                    except Exception:
-                        out_path = src_path
-
-                if out_path.is_file():
-                    archive.write(out_path, f"{stem_name}.wav")
-                    manifest_stems.append({
-                        "name": stem_name,
-                        "label": entry["label"],
-                        "prominence_pct": entry["prominence_pct"],
-                        "confidence": entry["confidence"],
-                        "active_seconds": entry["active_seconds"],
-                        "source": entry["source"],
-                    })
-
-            manifest = {
-                "engine": detection["engine"],
-                "duration": detection["duration"],
-                "detected_stems": [s["name"] for s in manifest_stems],
-                "stems": manifest_stems,
-            }
-            archive.writestr("manifest.json", json.dumps(manifest, indent=2))
-
-        return archive_path.read_bytes(), [s["name"] for s in manifest_stems]
-
-
-_SEPARATE_JOBS: dict[str, dict[str, Any]] = {}
-_SEPARATE_LOCK = threading.Lock()
-
-
 class SeparateCachedStartRequest(BaseModel):
     audioId: str = Field(min_length=4, max_length=64)
-    mode: str = "fast"
+    mode: str = Field(default="fast", pattern="^(fast|studio)$")
 
 
-def _prune_old_separate_jobs() -> None:
-    with _SEPARATE_LOCK:
-        if len(_SEPARATE_JOBS) > 20:
-            for k in list(_SEPARATE_JOBS.keys())[:-10]:
-                _SEPARATE_JOBS.pop(k, None)
+def _verify_job_owner(job: dict[str, Any] | None, account: sqlite3.Row) -> dict[str, Any]:
+    if job is None:
+        raise HTTPException(404, "Job not found")
+    if account["kind"] != "admin" and job.get("ownerId") != account["id"]:
+        raise HTTPException(403, "Not authorized to access this job")
+    return job
+
+
+def _record_audio_owner(file_name: str, owner_id: str) -> None:
+    with _db() as connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO audio_files (file_name, owner_id, created_at) VALUES (?, ?, ?)",
+            (file_name, owner_id, int(time.time())),
+        )
+
+
+def _check_audio_owner(file_name: str, account: sqlite3.Row) -> None:
+    if account["kind"] == "admin":
+        return
+    with _db() as connection:
+        row = connection.execute(
+            "SELECT owner_id FROM audio_files WHERE file_name = ?", (file_name,)
+        ).fetchone()
+    if row is None or row["owner_id"] != account["id"]:
+        raise HTTPException(403, "Not authorized to access this audio file")
+
+
+def _prune_audio_cache() -> None:
+    """Keep AUDIO_CACHE_DIR bounded by age and total MB quota."""
+    if not AUDIO_CACHE_DIR.is_dir():
+        return
+    now = time.time()
+    max_bytes = AUDIO_CACHE_MAX_MB * 1024 * 1024
+    files = [p for p in AUDIO_CACHE_DIR.iterdir() if p.is_file()]
+    kept: list[tuple[float, int, Path]] = []
+    for f in files:
+        try:
+            st = f.stat()
+            if now - st.st_mtime > AUDIO_CACHE_MAX_AGE_SECONDS:
+                f.unlink(missing_ok=True)
+            else:
+                kept.append((st.st_mtime, st.st_size, f))
+        except OSError:
+            pass
+    kept.sort(key=lambda t: t[0])
+    total = sum(sz for _, sz, _ in kept)
+    for _mtime, sz, f in kept:
+        if total <= max_bytes:
+            break
+        try:
+            f.unlink(missing_ok=True)
+            total -= sz
+        except OSError:
+            pass
 
 
 def _run_separate_job(job_id: str, audio_bytes: bytes, filename: str, mode: str) -> None:
     def on_progress(pct: int, msg: str) -> None:
-        with _SEPARATE_LOCK:
-            job = _SEPARATE_JOBS.get(job_id)
-            if job and job.get("status") == "running":
-                job["progress"] = pct
-                job["stage"] = msg
+        _JOB_STORE.update(job_id, progress=pct, stage=msg)
 
     try:
         from backend.stem_engine import separate_audio_commercial
@@ -1580,62 +1271,60 @@ def _run_separate_job(job_id: str, audio_bytes: bytes, filename: str, mode: str)
             mode=mode,
             on_progress=on_progress,
         )
-        with _SEPARATE_LOCK:
-            _SEPARATE_JOBS[job_id] = {
-                "jobId": job_id,
-                "status": "done",
-                "progress": 100,
-                "stage": "Done",
-                "detectedStems": detected,
-                "engine": manifest.get("engine", "demucs"),
-                "model": manifest.get("model", "htdemucs_6s"),
-                "mode": manifest.get("mode", mode),
-                "elapsedS": manifest.get("elapsed_s", 0.0),
-                "cached": bool(manifest.get("cached", False)),
-                "archive": archive_bytes,
-            }
+        artifact = _JOB_STORE.artifact_path(job_id, ".zip")
+        tmp = artifact.with_suffix(".tmp.zip")
+        tmp.write_bytes(archive_bytes)
+        tmp.replace(artifact)
+        _JOB_STORE.update(
+            job_id,
+            status="done",
+            progress=100,
+            stage="Done",
+            detectedStems=detected,
+            engine=manifest.get("engine", "demucs"),
+            model=manifest.get("model", "htdemucs_6s"),
+            mode=manifest.get("mode", mode),
+            elapsedS=manifest.get("elapsed_s", 0.0),
+            cached=bool(manifest.get("cached", False)),
+            artifactPath=str(artifact),
+        )
     except Exception as err:
         print(f"[SeparateJob {job_id}] error:", err)
-        with _SEPARATE_LOCK:
-            _SEPARATE_JOBS[job_id] = {
-                "jobId": job_id,
-                "status": "error",
-                "progress": 0,
-                "stage": "Failed",
-                "error": str(err),
-            }
+        _JOB_STORE.update(
+            job_id,
+            status="error",
+            progress=0,
+            stage="Failed",
+            error="Stem separation failed. Please try a shorter or standard audio file.",
+        )
 
 
-@app.post("/api/separate-start", dependencies=[Depends(require_user)])
+@app.post("/api/separate-start")
 async def separate_start(
+    request: Request,
     file: UploadFile = File(...),
     mode: str = Form(default="fast"),
+    account: sqlite3.Row = Depends(require_user),
 ) -> dict:
-    """Start async commercial-grade 6-stem separation (immune to Cloudflare 100s timeout)."""
+    """Start async commercial-grade 6-stem separation (disk-backed, owner-scoped, rate-limited)."""
     require_feature("stem_separation")
+    enforce_rate_limit(request, "separate", limit=10, window_seconds=300, subject=account["id"])
     max_sep_mb = load_app_settings().limits.max_separation_mb
     max_sep_bytes = max_sep_mb * 1024 * 1024
     audio = await file.read(max_sep_bytes + 1)
     if not audio:
         raise HTTPException(400, "The audio file is empty.")
     if len(audio) > max_sep_bytes:
-        raise HTTPException(400, f"That file is too large to separate ({max_sep_mb} MB max).")
+        raise HTTPException(413, f"That file is too large to separate ({max_sep_mb} MB max).")
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file (MP3, WAV, M4A, FLAC, OGG, or WebM).")
     norm_mode = "studio" if (mode or "").lower().strip() == "studio" else "fast"
-    job_id = secrets.token_hex(8)
-    _prune_old_separate_jobs()
-    with _SEPARATE_LOCK:
-        _SEPARATE_JOBS[job_id] = {
-            "jobId": job_id,
-            "status": "running",
-            "progress": 2,
-            "stage": "Queued for neural 6-stem separation…",
-            "mode": norm_mode,
-        }
-    threading.Thread(
-        target=_run_separate_job,
-        args=(job_id, audio, file.filename or "audio.mp3", norm_mode),
-        daemon=True,
-    ).start()
+    job_id = _JOB_STORE.create(
+        "separate",
+        account["id"],
+        {"progress": 2, "stage": "Queued for neural 6-stem separation…", "mode": norm_mode},
+    )
+    _JOB_STORE.submit(_run_separate_job, job_id, audio, file.filename or "audio.mp3", norm_mode)
     return {
         "jobId": job_id,
         "status": "running",
@@ -1645,31 +1334,28 @@ async def separate_start(
     }
 
 
-@app.post("/api/separate-cached-start", dependencies=[Depends(require_user)])
-async def separate_cached_start(data: SeparateCachedStartRequest) -> dict:
-    """Start async separation directly from server-cached audioId (skips mobile re-upload!)."""
+@app.post("/api/separate-cached-start")
+async def separate_cached_start(
+    request: Request,
+    data: SeparateCachedStartRequest,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
+    """Start async separation directly from a cached audioId owned by the caller."""
     require_feature("stem_separation")
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", data.audioId)
+    enforce_rate_limit(request, "separate", limit=10, window_seconds=300, subject=account["id"])
+    safe_id = sanitize_identifier(data.audioId)
     matches = list(AUDIO_CACHE_DIR.glob(f"{safe_id}.*"))
     if not matches or not matches[0].is_file():
         raise HTTPException(404, "Cached audio file not found")
-    audio_bytes = matches[0].read_bytes()
-    norm_mode = "studio" if (data.mode or "").lower().strip() == "studio" else "fast"
-    job_id = secrets.token_hex(8)
-    _prune_old_separate_jobs()
-    with _SEPARATE_LOCK:
-        _SEPARATE_JOBS[job_id] = {
-            "jobId": job_id,
-            "status": "running",
-            "progress": 2,
-            "stage": "Starting cached track 6-stem separation…",
-            "mode": norm_mode,
-        }
-    threading.Thread(
-        target=_run_separate_job,
-        args=(job_id, audio_bytes, matches[0].name, norm_mode),
-        daemon=True,
-    ).start()
+    _check_audio_owner(matches[0].name, account)
+    audio_bytes = await run_in_threadpool(matches[0].read_bytes)
+    norm_mode = "studio" if data.mode == "studio" else "fast"
+    job_id = _JOB_STORE.create(
+        "separate",
+        account["id"],
+        {"progress": 2, "stage": "Starting cached track 6-stem separation…", "mode": norm_mode},
+    )
+    _JOB_STORE.submit(_run_separate_job, job_id, audio_bytes, matches[0].name, norm_mode)
     return {
         "jobId": job_id,
         "status": "running",
@@ -1680,28 +1366,27 @@ async def separate_cached_start(data: SeparateCachedStartRequest) -> dict:
 
 
 @app.get("/api/separate-status/{job_id}")
-async def separate_status(job_id: str) -> dict:
-    with _SEPARATE_LOCK:
-        job = _SEPARATE_JOBS.get(job_id)
-    if not job:
+async def separate_status(job_id: str, account: sqlite3.Row = Depends(require_user)) -> dict:
+    _verify_job_owner(_JOB_STORE.get(job_id), account)
+    view = _JOB_STORE.public_view(job_id)
+    if view is None:
         raise HTTPException(404, "Separation job not found")
-    return {k: v for k, v in job.items() if k != "archive"}
+    return view
 
 
 @app.get("/api/separate-download/{job_id}")
-async def separate_download(job_id: str):
-    from fastapi.responses import Response
-
-    with _SEPARATE_LOCK:
-        job = _SEPARATE_JOBS.get(job_id)
-    if not job:
-        raise HTTPException(404, "Separation job not found")
-    if job.get("status") != "done" or not job.get("archive"):
+async def separate_download(job_id: str, account: sqlite3.Row = Depends(require_user)):
+    job = _verify_job_owner(_JOB_STORE.get(job_id), account)
+    if job.get("status") != "done":
         raise HTTPException(409, "Separation job is not ready yet")
+    artifact = Path(str(job.get("artifactPath") or ""))
+    if not artifact.is_file() or not artifact.resolve().is_relative_to(JOBS_DIR.resolve()):
+        raise HTTPException(404, "Separation artifact has expired")
     detected = job.get("detectedStems", [])
-    return Response(
-        content=job["archive"],
+    return FileResponse(
+        artifact,
         media_type="application/zip",
+        filename=f"chordlab-stems-{job_id[:8]}.zip",
         headers={
             "X-Detected-Stems": ",".join(detected),
             "Access-Control-Expose-Headers": "X-Detected-Stems",
@@ -1709,13 +1394,16 @@ async def separate_download(job_id: str):
     )
 
 
-@app.post("/api/separate", dependencies=[Depends(require_user)])
+@app.post("/api/separate")
 async def separate(
+    request: Request,
     file: UploadFile = File(...),
     mode: str = Form(default="fast"),
+    account: sqlite3.Row = Depends(require_user),
 ):
     """Sync commercial-grade 6-stem separation endpoint returning compressed MP3 stems + manifest.json."""
     require_feature("stem_separation")
+    enforce_rate_limit(request, "separate", limit=10, window_seconds=300, subject=account["id"])
     from fastapi.responses import Response
     from backend.stem_engine import separate_audio_commercial
 
@@ -1725,7 +1413,9 @@ async def separate(
     if not audio:
         raise HTTPException(400, "The audio file is empty.")
     if len(audio) > max_sep_bytes:
-        raise HTTPException(400, f"That file is too large to separate ({max_sep_mb} MB max).")
+        raise HTTPException(413, f"That file is too large to separate ({max_sep_mb} MB max).")
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file (MP3, WAV, M4A, FLAC, OGG, or WebM).")
     try:
         archive, detected, _manifest = await run_in_threadpool(
             separate_audio_commercial,
@@ -1741,8 +1431,11 @@ async def separate(
                 "Access-Control-Expose-Headers": "X-Detected-Stems",
             },
         )
+    except ValueError as ve:
+        raise HTTPException(400, str(ve)) from ve
     except Exception as error:
-        raise HTTPException(502, f"Demucs could not separate this audio. {error}") from error
+        print(f"[/api/separate] error: {error}")
+        raise HTTPException(502, "Could not separate stems for this audio file.") from error
 
 
 @app.post("/api/import-link", dependencies=[Depends(require_user)])
@@ -1812,7 +1505,10 @@ def _download_url_audio(url: str) -> dict:
         pass
 
     url_str = str(url).strip()
-    host = (urlsplit(url_str).hostname or "").removeprefix("www.").lower()
+    ok_url, host_or_err = is_allowed_media_url(url_str)
+    if not ok_url:
+        raise ValueError(host_or_err)
+    host = host_or_err
     search_target = url_str
 
     title = ""
@@ -1823,34 +1519,24 @@ def _download_url_audio(url: str) -> dict:
     if host == "spotify.com" or host.endswith(".spotify.com"):
         endpoint = f"https://open.spotify.com/oembed?url={quote(url_str, safe='')}"
         try:
-            with httpx.Client(timeout=10, follow_redirects=True) as client:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
                 resp = client.get(endpoint)
                 if resp.is_success:
                     meta = resp.json()
-                    title = meta.get("title", "")
-                    artist = meta.get("author_name", "")
-                    thumbnail = meta.get("thumbnail_url", "")
-                
-                # Fetch Spotify page title/description if artist is missing
-                if not artist or not title:
-                    page_resp = client.get(url_str, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-                    if page_resp.is_success:
-                        page_m = re.search(r"<title>(.*?)</title>", page_resp.text, re.IGNORECASE)
-                        if page_m:
-                            page_title_raw = page_m.group(1)
-                            # Format: "Song Title - song and lyrics by Artist Name | Spotify"
-                            by_match = re.search(r"lyrics by (.*?)(?:\s*\|\s*Spotify|$)", page_title_raw, re.IGNORECASE)
-                            if by_match:
-                                artist = by_match.group(1).strip()
-                            title_match = re.search(r"^(.*?)\s*-\s*song", page_title_raw, re.IGNORECASE)
-                            if title_match and not title:
-                                title = title_match.group(1).strip()
-
+                    title = str(meta.get("title", "")).strip()[:200]
+                    artist = str(meta.get("author_name", "")).strip()[:200]
+                    thumbnail = str(meta.get("thumbnail_url", "")).strip()[:500]
                 query_parts = [p for p in (artist, title, "audio") if p]
+                if not query_parts:
+                    raise RuntimeError("Could not read track metadata from Spotify link.")
                 search_target = f"ytsearch1:{' '.join(query_parts)}"
+        except RuntimeError:
+            raise
         except Exception as err:
             print("Spotify metadata fetch fallback:", err)
+            raise RuntimeError("Could not read track metadata from Spotify link.") from err
 
+    _prune_audio_cache()
     file_id = secrets.token_hex(12)
     output_template = str(AUDIO_CACHE_DIR / f"{file_id}.%(ext)s")
     max_duration = load_app_settings().limits.max_link_duration_seconds
@@ -1860,7 +1546,6 @@ def _download_url_audio(url: str) -> dict:
         "outtmpl": output_template,
         "ffmpeg_location": ffmpeg_exe,
         "noplaylist": True,
-        "nocheckcertificate": True,
         "geo_bypass": True,
         "noprogress": True,
         "quiet": True,
@@ -1877,6 +1562,22 @@ def _download_url_audio(url: str) -> dict:
     }
     if node_exe:
         base_opts["js_runtimes"] = {"node": {}}
+
+    # Probe duration BEFORE downloading full audio to avoid bandwidth/disk exhaustion
+    try:
+        with yt_dlp.YoutubeDL({**base_opts, "skip_download": True}) as probe_ydl:
+            probe = probe_ydl.extract_info(search_target, download=False)
+        if probe and "entries" in probe and probe["entries"]:
+            probe = probe["entries"][0]
+        probe_dur = float((probe or {}).get("duration", 0) or 0)
+        if max_duration and probe_dur > max_duration:
+            raise ValueError(
+                f"Track is {int(probe_dur)}s long, exceeding the configured limit of {max_duration}s."
+            )
+    except ValueError:
+        raise
+    except Exception as probe_err:
+        print("yt-dlp pre-probe note:", probe_err)
 
     # Modern yt-dlp works best with its default YouTube player clients (legacy
     # android/tv_embedded + player_skip overrides cause "No video formats found").
@@ -2200,7 +1901,7 @@ def _extract_chords_chroma(audio_bytes: bytes, duration: float) -> list[dict]:
 
 
 class AnalyzeLinkRequest(BaseModel):
-    url: str
+    url: HttpUrl
     language: str = "auto"
     includeLyrics: bool = False
 
@@ -2211,43 +1912,22 @@ class TranscribeStartRequest(BaseModel):
     style: str = "auto"
 
 
-_TRANSCRIBE_JOBS: dict[str, dict[str, Any]] = {}
-_TRANSCRIBE_LOCK = threading.Lock()
-
-
 def _run_transcribe_job(job_id: str, audio_bytes: bytes, language: str, style: str) -> None:
     def on_stage(msg: str) -> None:
-        with _TRANSCRIBE_LOCK:
-            job = _TRANSCRIBE_JOBS.get(job_id)
-            if job and job.get("status") == "running":
-                job["stage"] = msg
+        _JOB_STORE.update(job_id, stage=msg)
 
     try:
         from backend.audio_lyrics import transcribe_audio_lyrics
         res = transcribe_audio_lyrics(audio_bytes, language, style, on_stage=on_stage)
-        with _TRANSCRIBE_LOCK:
-            _TRANSCRIBE_JOBS[job_id] = {
-                "jobId": job_id,
-                "status": "done",
-                "stage": "Done",
-                "result": res,
-            }
+        _JOB_STORE.update(job_id, status="done", stage="Done", result=res)
     except Exception as err:
         print(f"[TranscribeJob {job_id}] error:", err)
-        with _TRANSCRIBE_LOCK:
-            _TRANSCRIBE_JOBS[job_id] = {
-                "jobId": job_id,
-                "status": "error",
-                "stage": "Failed",
-                "error": str(err),
-            }
-
-
-def _prune_old_transcribe_jobs() -> None:
-    with _TRANSCRIBE_LOCK:
-        if len(_TRANSCRIBE_JOBS) > 40:
-            for k in list(_TRANSCRIBE_JOBS.keys())[:-20]:
-                _TRANSCRIBE_JOBS.pop(k, None)
+        _JOB_STORE.update(
+            job_id,
+            status="error",
+            stage="Failed",
+            error="Audio lyrics transcription failed. Please try a different audio file.",
+        )
 
 
 def _warmup_ml_background() -> None:
@@ -2259,94 +1939,99 @@ def _warmup_ml_background() -> None:
         pass
 
 
-@app.on_event("startup")
-async def _on_startup_warmup() -> None:
-    threading.Thread(target=_warmup_ml_background, daemon=True).start()
-
-
 @app.post("/api/transcribe-start")
-async def transcribe_start_endpoint(data: TranscribeStartRequest) -> dict:
-    """Start async local Whisper transcription on a cached audio file (immune to Cloudflare 100s timeout)."""
+async def transcribe_start_endpoint(
+    request: Request,
+    data: TranscribeStartRequest,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
+    """Start async local Whisper transcription on a cached audio file owned by caller."""
     require_feature("lyrics_lookup")
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", data.audioId)
+    enforce_rate_limit(request, "transcribe", limit=12, window_seconds=300, subject=account["id"])
+    safe_id = sanitize_identifier(data.audioId)
     matches = list(AUDIO_CACHE_DIR.glob(f"{safe_id}.*"))
     if not matches or not matches[0].is_file():
         raise HTTPException(404, "Cached audio file not found")
-    audio_bytes = matches[0].read_bytes()
-    job_id = secrets.token_hex(8)
-    _prune_old_transcribe_jobs()
-    with _TRANSCRIBE_LOCK:
-        _TRANSCRIBE_JOBS[job_id] = {
-            "jobId": job_id,
-            "status": "running",
-            "stage": "Starting vocal isolation & lyrics model…",
-        }
-    threading.Thread(
-        target=_run_transcribe_job,
-        args=(job_id, audio_bytes, data.language, data.style),
-        daemon=True,
-    ).start()
+    _check_audio_owner(matches[0].name, account)
+    audio_bytes = await run_in_threadpool(matches[0].read_bytes)
+    job_id = _JOB_STORE.create(
+        "transcribe",
+        account["id"],
+        {"stage": "Starting vocal isolation & lyrics model…"},
+    )
+    _JOB_STORE.submit(_run_transcribe_job, job_id, audio_bytes, data.language, data.style)
     return {"jobId": job_id, "status": "running", "stage": "Starting vocal isolation & lyrics model…"}
 
 
-@app.post("/api/transcribe-upload-start", dependencies=[Depends(require_user)])
+@app.post("/api/transcribe-upload-start")
 async def transcribe_upload_start_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     language: str = Form(default="auto"),
     style: str = Form(default="auto"),
+    account: sqlite3.Row = Depends(require_user),
 ) -> dict:
-    """Start async local Whisper transcription on an uploaded audio file (immune to Cloudflare 100s timeout)."""
+    """Start async local Whisper transcription on an uploaded audio file."""
     require_feature("lyrics_lookup")
+    enforce_rate_limit(request, "transcribe", limit=12, window_seconds=300, subject=account["id"])
     max_bytes = load_app_settings().limits.max_analysis_mb * 1024 * 1024
     audio = await file.read(max_bytes + 1)
     if not audio:
         raise HTTPException(400, "Audio file is empty")
     if len(audio) > max_bytes:
         raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
-    job_id = secrets.token_hex(8)
-    _prune_old_transcribe_jobs()
-    with _TRANSCRIBE_LOCK:
-        _TRANSCRIBE_JOBS[job_id] = {
-            "jobId": job_id,
-            "status": "running",
-            "stage": "Starting vocal isolation & lyrics model…",
-        }
-    threading.Thread(
-        target=_run_transcribe_job,
-        args=(job_id, audio, language, style),
-        daemon=True,
-    ).start()
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file.")
+    job_id = _JOB_STORE.create(
+        "transcribe",
+        account["id"],
+        {"stage": "Starting vocal isolation & lyrics model…"},
+    )
+    _JOB_STORE.submit(_run_transcribe_job, job_id, audio, language, style)
     return {"jobId": job_id, "status": "running", "stage": "Starting vocal isolation & lyrics model…"}
 
 
 @app.get("/api/transcribe-status/{job_id}")
-async def transcribe_status_endpoint(job_id: str) -> dict:
-    with _TRANSCRIBE_LOCK:
-        job = _TRANSCRIBE_JOBS.get(job_id)
-    if not job:
+async def transcribe_status_endpoint(
+    job_id: str,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
+    _verify_job_owner(_JOB_STORE.get(job_id), account)
+    view = _JOB_STORE.public_view(job_id)
+    if view is None:
         raise HTTPException(404, "Transcription job not found")
-    return job
+    return view
 
 
 @app.post("/api/analyze-link")
-async def analyze_link_endpoint(data: AnalyzeLinkRequest) -> dict:
+async def analyze_link_endpoint(
+    request: Request,
+    data: AnalyzeLinkRequest,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
     require_feature("link_import")
+    enforce_rate_limit(request, "link_import", limit=10, window_seconds=300, subject=account["id"])
     raw_url = str(data.url).strip()
-    if not raw_url:
-        raise HTTPException(400, "URL cannot be empty")
+    ok_url, err_or_host = is_allowed_media_url(raw_url)
+    if not ok_url:
+        raise HTTPException(400, err_or_host)
 
-    # 1. Download the full audio track
+    # 1. Download the full audio track (allowlisted host, TLS verified, pre-probed duration)
     try:
         import_info = await run_in_threadpool(_download_url_audio, raw_url)
+    except ValueError as ve:
+        raise HTTPException(400, str(ve)) from ve
     except Exception as error:
-        raise HTTPException(502, f"Could not download audio from link: {error}") from error
+        print(f"[/api/analyze-link] download error: {error}")
+        raise HTTPException(502, "Could not download audio from that link.") from error
 
     filename = import_info["filename"]
     file_path = (AUDIO_CACHE_DIR / filename).resolve()
-    if not file_path.is_file():
+    if not file_path.is_file() or not file_path.is_relative_to(AUDIO_CACHE_DIR.resolve()):
         raise HTTPException(500, "Downloaded audio file not found on disk")
+    _record_audio_owner(filename, account["id"])
 
-    audio_bytes = file_path.read_bytes()
+    audio_bytes = await run_in_threadpool(file_path.read_bytes)
     duration = float(import_info.get("duration") or 180.0)
 
     # 2. Check SHA-256 analysis cache first (skips TF + CQT + beat tracking on repeat links!)
@@ -2457,20 +2142,33 @@ async def analyze_link_endpoint(data: AnalyzeLinkRequest) -> dict:
 
 
 @app.post("/api/download-audio")
-async def download_audio_endpoint(data: LinkImport) -> dict:
+async def download_audio_endpoint(
+    request: Request,
+    data: LinkImport,
+    account: sqlite3.Row = Depends(require_user),
+) -> dict:
     require_feature("link_import")
+    enforce_rate_limit(request, "link_import", limit=10, window_seconds=300, subject=account["id"])
+    ok_url, err_or_host = is_allowed_media_url(str(data.url))
+    if not ok_url:
+        raise HTTPException(400, err_or_host)
     try:
         result = await run_in_threadpool(_download_url_audio, str(data.url))
+        _record_audio_owner(result["filename"], account["id"])
         return result
+    except ValueError as ve:
+        raise HTTPException(400, str(ve)) from ve
     except Exception as error:
-        raise HTTPException(502, f"Could not download audio from link: {error}") from error
+        print(f"[/api/download-audio] error: {error}")
+        raise HTTPException(502, "Could not download audio from that link.") from error
 
 
 @app.get("/api/audio-file/{file_name}")
-async def serve_audio_file(file_name: str):
+async def serve_audio_file(file_name: str, account: sqlite3.Row = Depends(require_user)):
     file_path = (AUDIO_CACHE_DIR / file_name).resolve()
-    if not file_path.is_file() or not file_path.is_relative_to(AUDIO_CACHE_DIR):
+    if not file_path.is_file() or not file_path.is_relative_to(AUDIO_CACHE_DIR.resolve()):
         raise HTTPException(404, "Audio file not found")
+    _check_audio_owner(file_name, account)
     return FileResponse(
         file_path,
         media_type="audio/mpeg",
@@ -2607,10 +2305,14 @@ No intro text, no markdown fences, no commentary."""
 
     for model_name in model_candidates:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             timeout_s = 7.5 if model_name != "gemini-3.8-flash" else 6.0
             with httpx.Client(timeout=timeout_s) as client:
-                resp = client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
+                resp = client.post(
+                    url,
+                    headers={"x-goog-api-key": key},
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                )
                 if resp.status_code != 200:
                     continue
                 data = resp.json()
@@ -3033,29 +2735,31 @@ async def _fetch_kugou_lyrics(
     return None
 
 
-@app.post("/api/transcribe-lyrics", dependencies=[Depends(require_user)])
+@app.post("/api/transcribe-lyrics")
 async def transcribe_lyrics_endpoint(
+    request: Request,
     file: UploadFile = File(...),
     language: str = Form(default="auto"),
     style: str = Form(default="auto"),
+    account: sqlite3.Row = Depends(require_user),
 ) -> dict:
-    """Directly analyze uploaded song audio and generate timestamped lyrics locally (EN, HI, TA).
-
-    Zero online lyrics fetching: uses local faster-whisper (int8 CPU) + ChordLab's trained
-    neural BiGRU Seq2Seq transliteration models for Hindi->Hinglish and Tamil->Tanglish.
-    """
+    """Directly analyze uploaded song audio and generate timestamped lyrics locally (EN, HI, TA)."""
     require_feature("lyrics_lookup")
+    enforce_rate_limit(request, "transcribe", limit=12, window_seconds=300, subject=account["id"])
     max_bytes = load_app_settings().limits.max_analysis_mb * 1024 * 1024
     audio = await file.read(max_bytes + 1)
     if not audio:
         raise HTTPException(400, "Audio file is empty")
     if len(audio) > max_bytes:
         raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
+    if not validate_audio_magic(audio, file.filename or ""):
+        raise HTTPException(415, "Upload a valid audio file.")
     try:
         from backend.audio_lyrics import transcribe_audio_lyrics
         return await run_in_threadpool(transcribe_audio_lyrics, audio, language, style)
     except Exception as error:
-        raise HTTPException(502, f"Audio lyrics transcription failed: {error}") from error
+        print(f"[/api/transcribe-lyrics] error: {error}")
+        raise HTTPException(502, "Audio lyrics transcription failed.") from error
 
 
 @app.post("/api/lyrics", dependencies=[Depends(require_user)])
@@ -3092,85 +2796,9 @@ async def fetch_lyrics(data: LyricsLookup) -> dict:
         "source": "none",
     }
 
-def _tanglish_word(word: str) -> str:
-    """Transliterate a single Tamil word into phonetic Tanglish (Roman script).
-
-    Checks the offline colloquial dictionary first; if not found, applies phonetic
-    character mapping across Tamil vowels, consonants, and diacritic signs.
-
-    Args:
-        word: Tamil word with potential leading or trailing punctuation.
-
-    Returns:
-        str: Transliterated Romanized English/Tanglish word.
-    """
-    core = re.sub(r"^[^\u0b80-\u0bff]+|[^\u0b80-\u0bff]+$", "", word)
-    known = TANGLISH_LEXICON.get(core)
-    if known:
-        return word.replace(core, known, 1)
-    output = ""
-    for index, char in enumerate(core):
-        if char in VOWELS:
-            output += VOWELS[char]
-        elif char in CONSONANTS:
-            output += CONSONANTS[char]
-            next_char = core[index + 1] if index + 1 < len(core) else ""
-            if not next_char or (next_char not in SIGNS and next_char != "்"):
-                output += "a"
-        elif char in SIGNS:
-            output += SIGNS[char]
-    return word.replace(core, output, 1) if core else word
-
-
-def _offline_tanglish(lyrics: str) -> str:
-    """Perform fast, local offline rule-based transliteration of Tamil lyrics into Tanglish.
-
-    Preserves section headers (e.g. `[Chorus]`) and non-Tamil lines.
-    """
-    output = []
-    for line in lyrics.split("\n"):
-        if line.lstrip().startswith("[") or not TAMIL_RE.search(line):
-            output.append(line)
-        else:
-            output.append(re.sub(r"\S+", lambda match: _tanglish_word(match.group()), line))
-    return "\n".join(output)
-
-
-def _hinglish_word(word: str) -> str:
-    """Transliterate a single Hindi word into phonetic Hinglish (Roman script)."""
-    core = re.sub(r"^[^ऀ-ॿ]+|[^ऀ-ॿ]+$", "", word)
-    output = ""
-    for index, char in enumerate(core):
-        if char in H_VOWELS:
-            output += H_VOWELS[char]
-        elif char in H_CONSONANTS:
-            output += H_CONSONANTS[char]
-            next_char = core[index + 1] if index + 1 < len(core) else ""
-            if not next_char or (next_char not in H_SIGNS and next_char != "्"):
-                output += "a"
-        elif char in H_SIGNS:
-            output += H_SIGNS[char]
-    return word.replace(core, output, 1) if core else word
-
-
-def _offline_hinglish(lyrics: str) -> str:
-    """Perform fast, local offline rule-based transliteration of Hindi lyrics into Hinglish."""
-    output = []
-    for line in lyrics.split("\n"):
-        if line.lstrip().startswith("[") or not HINDI_RE.search(line):
-            output.append(line)
-        else:
-            output.append(re.sub(r"\S+", lambda m: _hinglish_word(m.group()), line))
-    return "\n".join(output)
-
-
 @app.post("/api/romanize", dependencies=[Depends(require_user)])
 async def romanize(data: RomanizeRequest) -> dict[str, str]:
-    """Transliterate Indic lyrics (Tamil/Hindi) into Roman script (Tanglish/Hinglish).
-
-    Uses ChordLab's trained neural BiGRU Seq2Seq transliteration models + curated lexicons
-    (instant offline response, zero waiting on external LLM APIs) with schwa-aware fallback.
-    """
+    """Transliterate Indic lyrics (Tamil/Hindi) into Roman script (Tanglish/Hinglish)."""
     require_feature("lyric_romanization")
     raw_lyrics = (data.lyrics or "").strip()
     if not raw_lyrics:
@@ -3184,12 +2812,25 @@ async def romanize(data: RomanizeRequest) -> dict[str, str]:
     except Exception as error:
         print("Neural transliteration warning:", error)
 
+    # Single source of truth fallback via backend.translit_model rule helpers
+    from backend.translit_model import rule_hindi_to_hinglish, rule_tamil_to_tanglish
+
     tamil = bool(TAMIL_RE.search(raw_lyrics))
     hindi = bool(HINDI_RE.search(raw_lyrics))
     if (data.style in ("tanglish", "auto")) and tamil:
-        return {"text": _offline_tanglish(raw_lyrics), "engine": "rules"}
+        lines = [
+            ln if ln.lstrip().startswith("[") or not TAMIL_RE.search(ln)
+            else re.sub(r"\S+", lambda m: rule_tamil_to_tanglish(m.group()), ln)
+            for ln in raw_lyrics.split("\n")
+        ]
+        return {"text": "\n".join(lines), "engine": "rules"}
     if (data.style in ("hinglish", "auto")) and hindi:
-        return {"text": _offline_hinglish(raw_lyrics), "engine": "rules"}
+        lines = [
+            ln if ln.lstrip().startswith("[") or not HINDI_RE.search(ln)
+            else re.sub(r"\S+", lambda m: rule_hindi_to_hinglish(m.group()), ln)
+            for ln in raw_lyrics.split("\n")
+        ]
+        return {"text": "\n".join(lines), "engine": "rules"}
     return {"text": raw_lyrics, "engine": "passthrough"}
 
 
@@ -3223,7 +2864,7 @@ if DIST_DIR.is_dir():
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str = ""):
         """Serve the ChordLab client single-page application and static assets."""
-        if full_path.startswith(("api/", "health", "docs", "redoc", "openapi.json")):
+        if full_path == "api" or full_path.startswith(("api/", "health", "docs", "redoc", "openapi.json")):
             raise HTTPException(404, "Endpoint not found")
 
         if full_path:

@@ -44,7 +44,8 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
   ref,
 ) {
   const effectiveTranspose = (transpose || 0) - (capo || 0);
-  const playKey = capo ? transposeChord(keyLabel, -capo, useFlats) : "";
+  const soundingKey = transposeChord(keyLabel, transpose || 0, useFlats);
+  const playKey = capo ? transposeChord(soundingKey, -capo, useFlats) : "";
 
   return (
     <div ref={ref} className="w-full max-w-full overflow-hidden rounded-xl bg-sheet p-4 text-sheet-foreground">

@@ -59,6 +59,7 @@ import {
   noteToFrequency,
   midiToNote,
 } from "@/lib/daw-audio";
+import { analyzeAudioBuffer } from "@/lib/audio-analysis";
 import { getMicrophoneStream } from "@/lib/microphone";
 import { putAudio } from "@/lib/audio-store";
 import { newId, saveSong, Song } from "@/lib/storage";
@@ -257,7 +258,11 @@ export function CreateMusicPage() {
   const playheadAnimRef = useRef<number | null>(null);
   const playbackStartTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const activeStopCallbacksRef = useRef<Array<() => void>>([]);
+  const isRecordingRef = useRef(false);
   const beatSchedulerRef = useRef<number | null>(null);
+
+  isRecordingRef.current = isRecording;
 
   // Initial Tracks (GarageBand Style Starter Template)
   const [tracks, setTracks] = useState<DawTrack[]>([
@@ -652,25 +657,33 @@ export function CreateMusicPage() {
   );
 
   // Master Play / Pause Toggle
-  const togglePlayPause = useCallback(() => {
-    const ctx = getAudioContext();
-    if (isPlaying) {
-      // STOP PLAYBACK
-      setIsPlaying(false);
-      setIsRecording(false);
-      activeSourcesRef.current.forEach((src) => {
-        try {
-          src.stop();
-        } catch (_) {}
-      });
-      activeSourcesRef.current = [];
-      if (playheadAnimRef.current) cancelAnimationFrame(playheadAnimRef.current);
-    } else {
-      // START PLAYBACK
+  const stopPlaybackNodes = useCallback(() => {
+    activeSourcesRef.current.forEach((src) => {
+      try {
+        src.stop();
+      } catch (_) {}
+    });
+    activeSourcesRef.current = [];
+    activeStopCallbacksRef.current.forEach((stop) => {
+      try {
+        stop();
+      } catch (_) {}
+    });
+    activeStopCallbacksRef.current = [];
+    if (playheadAnimRef.current) {
+      cancelAnimationFrame(playheadAnimRef.current);
+      playheadAnimRef.current = null;
+    }
+  }, []);
+
+  const startPlaybackFromBeat = useCallback(
+    (startBeat: number) => {
+      const ctx = getAudioContext();
+      stopPlaybackNodes();
       setIsPlaying(true);
       const secondsPerBeat = 60 / bpm;
       const startSec = ctx.currentTime;
-      playbackStartTimeRef.current = startSec - currentBeat * secondsPerBeat;
+      playbackStartTimeRef.current = startSec - startBeat * secondsPerBeat;
 
       // Helper to schedule any notes/drums within a beat slice
       const scheduleSlice = (fromBeat: number, toBeat: number, baseStartTime: number) => {
@@ -687,7 +700,7 @@ export function CreateMusicPage() {
               clip.notes.forEach((noteEv) => {
                 if (noteEv.beat >= fromBeat && noteEv.beat < toBeat) {
                   const noteStartSec = baseStartTime + noteEv.beat * secondsPerBeat;
-                  playDawInstrumentSound(
+                  const handle = playDawInstrumentSound(
                     ctx,
                     track.instrument,
                     noteEv.note,
@@ -695,6 +708,9 @@ export function CreateMusicPage() {
                     noteEv.duration * secondsPerBeat,
                     noteEv.velocity * trackGain
                   );
+                  if (handle && typeof handle.stop === "function") {
+                    activeStopCallbacksRef.current.push(handle.stop);
+                  }
                 }
               });
             }
@@ -741,22 +757,19 @@ export function CreateMusicPage() {
         });
       };
 
-      // Initial schedule up to loop end or bar 32 (128 beats)
       const initialEndBeat = isCycleActive ? (cycleEndBar - 1) * 4 : 128;
-      scheduleSlice(currentBeat, initialEndBeat, playbackStartTimeRef.current);
+      scheduleSlice(startBeat, initialEndBeat, playbackStartTimeRef.current);
 
-      // Animate Playhead & Handle Continuous Seamless Looping
       const updatePlayhead = () => {
         const now = ctx.currentTime;
         const elapsedSec = now - playbackStartTimeRef.current;
         let newBeat = elapsedSec / secondsPerBeat;
 
-        // Loop handling: seamlessly wrap and re-schedule next loop iteration
         if (isCycleActive) {
           const loopStartBeat = (cycleStartBar - 1) * 4;
           const loopEndBeat = (cycleEndBar - 1) * 4;
           const loopLength = loopEndBeat - loopStartBeat;
-          if (newBeat >= loopEndBeat) {
+          if (loopLength > 0 && newBeat >= loopEndBeat) {
             newBeat = loopStartBeat + ((newBeat - loopStartBeat) % loopLength);
             playbackStartTimeRef.current = now - newBeat * secondsPerBeat;
             scheduleSlice(newBeat, loopEndBeat, playbackStartTimeRef.current);
@@ -767,8 +780,19 @@ export function CreateMusicPage() {
         playheadAnimRef.current = requestAnimationFrame(updatePlayhead);
       };
       playheadAnimRef.current = requestAnimationFrame(updatePlayhead);
+    },
+    [getAudioContext, stopPlaybackNodes, bpm, isCycleActive, cycleStartBar, cycleEndBar, tracks, masterVolume]
+  );
+
+  const togglePlayPause = useCallback(() => {
+    if (isPlaying) {
+      setIsPlaying(false);
+      setIsRecording(false);
+      stopPlaybackNodes();
+    } else {
+      startPlaybackFromBeat(currentBeat);
     }
-  }, [isPlaying, getAudioContext, bpm, currentBeat, isCycleActive, cycleStartBar, cycleEndBar, tracks, masterVolume]);
+  }, [isPlaying, stopPlaybackNodes, startPlaybackFromBeat, currentBeat]);
 
   // Computer Keyboard Listeners (Space = Play/Pause, A-K = Piano keys)
   useEffect(() => {
@@ -815,12 +839,24 @@ export function CreateMusicPage() {
     const ctx = getAudioContext();
 
     if (isRecording) {
-      // STOP RECORDING
+      // STOP RECORDING & release microphone tracks cleanly
+      isRecordingRef.current = false;
       setIsRecording(false);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         mediaRecorderRef.current.stop();
       }
-      togglePlayPause();
+      if (recordingStreamRef.current) {
+        recordingStreamRef.current.getTracks().forEach((t) => t.stop());
+        recordingStreamRef.current = null;
+      }
+      micSourceNodeRef.current?.disconnect();
+      micSourceNodeRef.current = null;
+      monitorNodeRef.current?.disconnect();
+      monitorNodeRef.current = null;
+      setVuLevel(0);
+      setIsInputClipping(false);
+      setIsPlaying(false);
+      stopPlaybackNodes();
       toast.success("Recording take saved to track!");
     } else {
       // START RECORDING
@@ -842,18 +878,20 @@ export function CreateMusicPage() {
         monitorGain.connect(ctx.destination);
         monitorNodeRef.current = monitorGain;
 
-        // Monitor volume level loop
+        // Monitor volume level loop (reads ref so it never freezes on stale closure)
         const dataArr = new Uint8Array(analyzer.frequencyBinCount);
         const updateVu = () => {
-          if (!recordingStreamRef.current) return;
+          if (!recordingStreamRef.current || !isRecordingRef.current) return;
           analyzer.getByteFrequencyData(dataArr);
           let sum = 0;
           for (let i = 0; i < dataArr.length; i++) sum += dataArr[i] ?? 0;
           const avg = sum / dataArr.length / 255;
           setVuLevel(avg);
           setIsInputClipping(avg > 0.92);
-          if (isRecording) requestAnimationFrame(updateVu);
+          requestAnimationFrame(updateVu);
         };
+        isRecordingRef.current = true;
+        setIsRecording(true);
         requestAnimationFrame(updateVu);
 
         // Setup MediaRecorder
@@ -895,14 +933,13 @@ export function CreateMusicPage() {
         };
 
         recorder.start();
-        setIsRecording(true);
-        if (!isPlaying) togglePlayPause();
+        if (!isPlaying) startPlaybackFromBeat(currentBeat);
       } catch (err) {
         console.error(err);
         toast.error("Microphone or line-in input access denied.");
       }
     }
-  }, [isRecording, getAudioContext, isMonitoring, inputGain, currentBeat, selectedTrack, isPlaying, togglePlayPause, bpm]);
+  }, [isRecording, getAudioContext, isMonitoring, inputGain, currentBeat, selectedTrack, isPlaying, startPlaybackFromBeat, stopPlaybackNodes, bpm]);
 
   // Handle Direct Audio File Upload onto a Specific Track
   const handleUploadAudioFile = useCallback(
@@ -948,12 +985,11 @@ export function CreateMusicPage() {
     [getAudioContext, selectedTrack, bpm, currentBeat]
   );
 
-  // Rewind to beginning
+  // Rewind to beginning without stale closure
   const handleRewind = () => {
     setCurrentBeat(0);
     if (isPlaying) {
-      togglePlayPause();
-      setTimeout(togglePlayPause, 50);
+      startPlaybackFromBeat(0);
     }
   };
 
@@ -1090,12 +1126,14 @@ export function CreateMusicPage() {
               playDawInstrumentSound(offlineCtx as unknown as AudioContext, track.instrument, n.note, noteSec, durSec, n.velocity, gainNode);
             });
           }
-          // Render Drums
+          // Render Drums across full clip duration (loops every 16 steps)
           if (clip.drumPattern) {
-            for (let step = 0; step < 16; step++) {
+            const totalSteps = Math.max(16, Math.round(clip.durationBeats * 4));
+            for (let step = 0; step < totalSteps; step++) {
+              const patternStep = step % 16;
               const stepTime = ((clip.startBeat + step * 0.25) * 60) / bpm;
               DRUM_TYPES.forEach((drumType, rIdx) => {
-                if (clip.drumPattern?.[rIdx]?.[step]) {
+                if (clip.drumPattern?.[rIdx]?.[patternStep]) {
                   playDawDrumSound(offlineCtx as unknown as AudioContext, drumType, stepTime, 0.9, gainNode);
                 }
               });
@@ -1156,9 +1194,27 @@ export function CreateMusicPage() {
       if (andSaveToChordLab) {
         const id = newId();
         await putAudio(id, wavBlob);
+        // Run real on-device chord/key/tempo analysis instead of hardcoding C-G-Am-F
+        let analysis;
+        try {
+          analysis = await analyzeAudioBuffer(renderedBuffer);
+        } catch {
+          const fallbackBeats = Array.from({ length: totalBars * 4 }, (_, b) => b * (60 / bpm));
+          analysis = {
+            duration: renderedBuffer.duration || totalBars * 4 * (60 / bpm),
+            key: keySignature,
+            keyPc: 0,
+            mode: "major" as const,
+            bpm,
+            timeSignature: 4,
+            beats: fallbackBeats,
+            chords: [],
+            beatChords: fallbackBeats.map(() => "N"),
+          };
+        }
         const newSong: Song = {
           id,
-          title: songTitle || "My GarageBand Creation",
+          title: songTitle || "My Studio Creation",
           artist: "ChordLab Studio DAW",
           createdAt: Date.now(),
           lyrics: "",
@@ -1166,23 +1222,9 @@ export function CreateMusicPage() {
           romanizationStyle: "auto",
           capo: 0,
           transpose: 0,
-          notes: "Created in ChordLab GarageBand Studio DAW",
-          analysis: {
-            duration: totalBars * 4 * (60 / bpm),
-            key: keySignature,
-            keyPc: 0,
-            mode: "major",
-            bpm,
-            timeSignature: 4,
-            beats: Array.from({ length: totalBars * 4 }, (_, b) => b * (60 / bpm)),
-            chords: [
-              { label: "C", start: 0, end: 2.0, confidence: 1.0 },
-              { label: "G", start: 2.0, end: 4.0, confidence: 1.0 },
-              { label: "Am", start: 4.0, end: 6.0, confidence: 1.0 },
-              { label: "F", start: 6.0, end: 8.0, confidence: 1.0 },
-            ],
-            beatChords: Array.from({ length: totalBars * 4 }, (_, b) => ["C", "G", "Am", "F"][Math.floor(b / 4) % 4] ?? "C"),
-          },
+          notes: "Created in ChordLab Studio DAW",
+          engine: "local",
+          analysis,
         };
         saveSong(newSong);
         toast.success("Saved to ChordLab library!", { id: toastId });

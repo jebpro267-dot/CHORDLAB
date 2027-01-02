@@ -47,6 +47,7 @@ import { romanizeLyrics } from "@/lib/lyrics.functions";
 import { newId, saveSong } from "@/lib/storage";
 
 import { useAppSettings } from "@/lib/app-settings";
+import { useAuth } from "@/lib/auth";
 
 import { backendFetch, backendJson } from "@/lib/backend";
 
@@ -308,12 +309,15 @@ function formatLyricsSourceLabel(source?: string): string {
 function AnalyzePage() {
 
   const { settings } = useAppSettings();
+  const auth = useAuth();
 
   const navigate = useNavigate();
 
   const fileRef = useRef<HTMLInputElement>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
 
   const [file, setFile] = useState<File | null>(null);
 
@@ -327,9 +331,26 @@ function AnalyzePage() {
   const [romanizedCache, setRomanizedCache] = useState("");
   const [instrumentalIntervals, setInstrumentalIntervals] = useState<InstrumentalInterval[]>([]);
 
-  const [style, setStyle] = useState<Style>(settings.defaults.romanization_style);
+  const [style, setStyle] = useState<Style>(() => {
+    try {
+      const pref = localStorage.getItem("chordlab_pref_romanize");
+      if (pref === "auto" || pref === "hinglish" || pref === "tanglish" || pref === "english") return pref;
+      if (pref === "none") return "english";
+    } catch {
+      // ignore
+    }
+    return settings.defaults.romanization_style;
+  });
 
-  const [acrLanguage, setAcrLanguage] = useState<ACRLanguage>(settings.defaults.acr_language);
+  const [acrLanguage, setAcrLanguage] = useState<ACRLanguage>(() => {
+    try {
+      const pref = localStorage.getItem("chordlab_pref_language");
+      if (pref === "auto" || pref === "english" || pref === "hindi" || pref === "tamil") return pref;
+    } catch {
+      // ignore
+    }
+    return settings.defaults.acr_language;
+  });
 
   const [busy, setBusy] = useState(false);
 
@@ -349,11 +370,32 @@ function AnalyzePage() {
 
   const [recSecs, setRecSecs] = useState(0);
 
-  const [selectedEngine, setSelectedEngine] = useState<AnalysisEngine>(
-    settings.defaults.analysis_engine === "local" || !settings.features.tensorflow_analysis
-      ? "local"
-      : "tensorflow",
-  );
+  const [selectedEngine, setSelectedEngine] = useState<AnalysisEngine>(() => {
+    if (auth.isOfflineGuest || !settings.features.tensorflow_analysis) return "local";
+    try {
+      const pref = localStorage.getItem("chordlab_pref_engine");
+      if (pref === "local" || pref === "tensorflow") return pref;
+    } catch {
+      // ignore
+    }
+    return settings.defaults.analysis_engine === "local" ? "local" : "tensorflow";
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      try {
+        if (recorderRef.current && recorderRef.current.state !== "inactive") {
+          recorderRef.current.stop();
+        }
+      } catch {
+        // ignore
+      }
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    };
+  }, []);
 
 
 
@@ -373,6 +415,10 @@ function AnalyzePage() {
 
     setSelectedEngine((current) => {
 
+      if (auth.isOfflineGuest && settings.features.local_analysis) {
+        return "local";
+      }
+
       if (current === "tensorflow" && !settings.features.tensorflow_analysis) {
 
         return "local";
@@ -389,7 +435,7 @@ function AnalyzePage() {
 
     });
 
-  }, [settings.features.local_analysis, settings.features.tensorflow_analysis]);
+  }, [auth.isOfflineGuest, settings.features.local_analysis, settings.features.tensorflow_analysis]);
 
 
 
@@ -421,6 +467,11 @@ function AnalyzePage() {
 
       return;
 
+    }
+
+    if (auth.isOfflineGuest) {
+      toast.error("Sign in to analyze YouTube/Spotify links on the server.");
+      return;
     }
 
     setImporting(true);
@@ -635,6 +686,10 @@ function AnalyzePage() {
       if (!silent) toast.error("Choose an audio file or add a title first");
       return null;
     }
+    if (auth.isOfflineGuest) {
+      if (!silent) toast.error("Sign in to use server lyrics transcription.");
+      return null;
+    }
 
     setFetchingLyrics(true);
     try {
@@ -700,6 +755,10 @@ function AnalyzePage() {
       toast.error("Add a title first");
       return;
     }
+    if (auth.isOfflineGuest) {
+      toast.error("Sign in to generate lyrics with the server AI model.");
+      return;
+    }
     setFetchingLyrics(true);
     try {
       const res = await generateLyricsAI({
@@ -747,6 +806,11 @@ function AnalyzePage() {
     try {
 
       const stream = await getMicrophoneStream();
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      micStreamRef.current = stream;
 
       const rec = new MediaRecorder(stream);
 
@@ -759,6 +823,8 @@ function AnalyzePage() {
       rec.onstop = () => {
 
         stream.getTracks().forEach((t) => t.stop());
+        if (micStreamRef.current === stream) micStreamRef.current = null;
+        if (!mountedRef.current) return;
 
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
 
@@ -860,7 +926,7 @@ function AnalyzePage() {
 
 
 
-      if (selectedEngine === "tensorflow" && settings.features.tensorflow_analysis) {
+      if (selectedEngine === "tensorflow" && !auth.isOfflineGuest && settings.features.tensorflow_analysis) {
 
         setStage(`Analysing with your TensorFlow model (${acrLanguage})`);
 
@@ -959,7 +1025,7 @@ function AnalyzePage() {
       let presetRomanized = romanizedCache;
       let finalInstrumental = instrumentalIntervals;
 
-      if (!lyricText.trim() && settings.features.lyrics_lookup) {
+      if (!lyricText.trim() && !auth.isOfflineGuest && settings.features.lyrics_lookup) {
         setStage("Isolating singing vocals & transcribing lyrics…");
         setProgress(58);
         const found = await grabLyrics(true, currentTitle, currentArtist, duration, targetFile, (s) => {
@@ -978,7 +1044,7 @@ function AnalyzePage() {
 
       let romanized = presetRomanized;
 
-      if (!romanized && lyricText.trim() && style !== "english" && settings.features.lyric_romanization) {
+      if (!romanized && !auth.isOfflineGuest && lyricText.trim() && style !== "english" && settings.features.lyric_romanization) {
 
         setStage("Transliterating lyrics");
 
@@ -1083,6 +1149,22 @@ function AnalyzePage() {
         {settings.content.analyze_description}
       </p>
 
+      {auth.isOfflineGuest && (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+          <span>
+            Offline Mode: on-device chord detection works locally. Sign in for server AI, link import &amp; lyrics transcription.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0 border-amber-400/40 text-amber-200 hover:bg-amber-500/20"
+            onClick={() => void auth.signOut()}
+          >
+            Sign in
+          </Button>
+        </div>
+      )}
+
 
 
       <div className="panel mt-5 p-4">
@@ -1137,7 +1219,7 @@ function AnalyzePage() {
 
               onClick={() => void runImport()}
 
-              disabled={importing || busy}
+              disabled={importing || busy || auth.isOfflineGuest}
 
               className="gap-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-semibold shadow-md active:scale-95"
 
@@ -1295,7 +1377,7 @@ function AnalyzePage() {
 
           <SelectContent>
 
-            {settings.features.tensorflow_analysis && (
+            {settings.features.tensorflow_analysis && !auth.isOfflineGuest && (
 
               <SelectItem value="tensorflow">Your TensorFlow model · API</SelectItem>
 
@@ -1391,7 +1473,7 @@ function AnalyzePage() {
                 size="sm"
                 variant="secondary"
                 onClick={() => void grabLyrics()}
-                disabled={fetchingLyrics}
+                disabled={fetchingLyrics || auth.isOfflineGuest}
               >
                 {fetchingLyrics ? (
                   <Loader2 className="size-4 animate-spin" />
@@ -1404,8 +1486,8 @@ function AnalyzePage() {
                 size="sm"
                 variant="outline"
                 onClick={() => void generateLyricsWithAI()}
-                disabled={fetchingLyrics}
-                title="Generate lyrics directly with Gemini AI"
+                disabled={fetchingLyrics || auth.isOfflineGuest}
+                title="Generate lyrics directly with server AI"
               >
                 <Wand2 className="size-3.5" />
                 AI

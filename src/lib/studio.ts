@@ -55,6 +55,7 @@ export class StudioPlayer {
   private PitchShifter: unknown = null;
   private raf = 0;
   private schedTimer = 0;
+  private countInTimer = 0;
   private startCtxTime = 0;
   private startPos = 0;
   private beatIdx = 0;
@@ -93,6 +94,15 @@ export class StudioPlayer {
       track.gain.disconnect();
       this.tracks.delete(name);
     }
+    this.recomputeDuration();
+  }
+
+  private recomputeDuration() {
+    let maxDur = 0;
+    for (const t of this.tracks.values()) {
+      maxDur = Math.max(maxDur, t.buffer.duration);
+    }
+    this.duration = maxDur;
   }
 
   get stems(): TrackName[] {
@@ -113,6 +123,7 @@ export class StudioPlayer {
     gain.connect(this.master);
     const existing = this.tracks.get(name);
     existing?.shifter?.disconnect();
+    existing?.gain?.disconnect();
     this.tracks.set(name, {
       buffer,
       gain,
@@ -120,7 +131,7 @@ export class StudioPlayer {
       volume: existing?.volume ?? 1,
       muted: existing?.muted ?? false,
     });
-    this.duration = Math.max(this.duration, buffer.duration);
+    this.recomputeDuration();
     this.applyMix();
   }
 
@@ -300,7 +311,7 @@ export class StudioPlayer {
         t.shifter = shifter;
       }
     };
-    if (lead > 0) window.setTimeout(start, lead * 1000);
+    if (lead > 0) this.countInTimer = window.setTimeout(start, lead * 1000);
     else start();
 
     this.schedTimer = window.setInterval(() => this.schedule(), 25);
@@ -329,6 +340,10 @@ export class StudioPlayer {
     this.playing = false;
     cancelAnimationFrame(this.raf);
     window.clearInterval(this.schedTimer);
+    if (this.countInTimer) {
+      window.clearTimeout(this.countInTimer);
+      this.countInTimer = 0;
+    }
     for (const t of this.tracks.values()) {
       t.shifter?.disconnect();
       t.shifter = null;

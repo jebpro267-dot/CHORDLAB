@@ -187,8 +187,6 @@ def _generate_lines_for_section(
         if line and line not in recent_lines:
             recent_lines.add(line)
             lines.append(line[0].upper() + line[1:] if line[0].isascii() else line)
-        elif line:
-            lines.append(line[0].upper() + line[1:] if line[0].isascii() else line)
         if eol_id >= 0:
             context.append(eol_id)
     return lines

@@ -90,7 +90,13 @@ export function WelcomeScreen({
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState("Initializing Harmonic Engine...");
   const [fading, setFading] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => {
+    try {
+      return localStorage.getItem("chordlab_pref_chime") === "false";
+    } catch {
+      return false;
+    }
+  });
   const audioPlayed = useRef(false);
 
   useEffect(() => {
@@ -98,7 +104,9 @@ export function WelcomeScreen({
       audioPlayed.current = true;
       playMusicalTransitionChime(false);
     }
-  }, [autoPlayAudio, muted]);
+    // Only check on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const startTime = Date.now();

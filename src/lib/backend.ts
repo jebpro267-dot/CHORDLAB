@@ -1,141 +1,127 @@
 /**
- * Returns the currently active backend base URL.
- * Checks localStorage for user-specified server override, falling back to VITE_BACKEND_URL.
+ * Centralized backend API URL configuration & authenticated fetch wrapper.
  *
- * Priority:
- *  1. Value stored in localStorage under "chordlab_backend_url"
- *  2. VITE_BACKEND_URL env var (set at build time)
- *  3. PERMANENT_BACKEND_URL hard-coded fallback (Cloudflare tunnel)
- *  4. LOCAL_WIFI_BACKEND_URL fallback (Direct local PC IP on Wi-Fi)
+ * Security (Phase 1):
+ * - No hardcoded temporary trycloudflare tunnels or developer LAN IPs.
+ * - Validates user-supplied URLs with the URL parser.
+ * - Requires HTTPS in production builds (except localhost / 127.0.0.1 / 10.0.2.2 dev emulators).
+ * - Never retries Bearer tokens across different origins or over cleartext HTTP fallback.
  */
-export const PERMANENT_BACKEND_URL = "https://salad-tribute-finite-targets.trycloudflare.com";
-export const LOCAL_WIFI_BACKEND_URL = "http://192.168.0.101:8000";
 
-const DEAD_LEGACY_HOSTS = [
-  "onrender.com",
-  "certification-manga-framing-varied",
-  "enter-decent-blink-wallet",
-  "scenarios-outputs-benz-harvard",
-];
+const STORAGE_KEY = "chordlab_backend_url";
+const TOKEN_KEY = "chordlab-user-token";
 
-/**
- * Detects whether the app is running inside a native Capacitor WebView
- * (Android/iOS) rather than a regular desktop or mobile web browser.
- */
 export function isNativePlatform(): boolean {
   if (typeof window === "undefined") return false;
   const proto = window.location.protocol;
   if (proto === "capacitor:" || proto === "ionic:" || proto === "file:") return true;
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  if (cap?.isNativePlatform?.()) return true;
-  return false;
+  return Boolean(cap?.isNativePlatform?.());
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
 /**
- * Returns the currently active backend base URL.
- *
+ * Validates and normalizes a backend base URL string.
+ * Returns `{ ok: true, url }` (empty string allowed for same-origin) or `{ ok: false, error }`.
+ */
+export function validateBackendUrl(
+  raw: string,
+  requireHttps: boolean = Boolean(import.meta.env.PROD),
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return { ok: true, url: "" };
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "Enter a valid URL starting with https:// (e.g. https://api.example.com)." };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, error: "Only https:// or http:// server URLs are supported." };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "Server URL must not contain embedded credentials." };
+  }
+  if (requireHttps && parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+    return { ok: false, error: "Release builds require HTTPS for remote backend servers." };
+  }
+  return { ok: true, url: `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "") };
+}
+
+/**
  * Priority:
- *  1. Value stored in localStorage under "chordlab_backend_url" (discarding dead legacy URLs)
- *  2. VITE_BACKEND_URL env var (set at build time)
- *  3. Same-origin ("") when running in a web browser (Vite proxy / FastAPI host / tunnel)
- *  4. PERMANENT_BACKEND_URL hard-coded fallback when running in a native Capacitor app
+ *  1. Validated user override in localStorage ("chordlab_backend_url")
+ *  2. Build-time VITE_BACKEND_URL env var
+ *  3. Same-origin ("")
  */
 export function getBackendBaseUrl(): string {
   try {
-    const custom = localStorage.getItem("chordlab_backend_url");
+    const custom = localStorage.getItem(STORAGE_KEY);
     if (custom && custom.trim()) {
-      const trimmed = custom.trim().replace(/\/+$/, "");
-      if (!DEAD_LEGACY_HOSTS.some((host) => trimmed.includes(host))) {
-        return trimmed;
-      }
-      localStorage.removeItem("chordlab_backend_url");
+      const check = validateBackendUrl(custom);
+      if (check.ok) return check.url;
+      localStorage.removeItem(STORAGE_KEY);
     }
   } catch {
-    // ignore
+    // ignore storage access errors
   }
-  const envUrl = (import.meta.env["VITE_BACKEND_URL"] || "").replace(/\/+$/, "");
-  if (envUrl && !DEAD_LEGACY_HOSTS.some((host) => envUrl.includes(host))) return envUrl;
-  if (!isNativePlatform()) return "";
-  return PERMANENT_BACKEND_URL.replace(/\/+$/, "");
+  const envUrl = String(import.meta.env["VITE_BACKEND_URL"] || "").trim();
+  if (envUrl) {
+    const check = validateBackendUrl(envUrl);
+    if (check.ok) return check.url;
+  }
+  return "";
 }
 
-/**
- * Persists a custom backend server URL to localStorage.
- */
-export function setBackendBaseUrl(url: string): void {
+export function setBackendBaseUrl(url: string): { ok: true; url: string } | { ok: false; error: string } {
+  const check = validateBackendUrl(url);
+  if (!check.ok) return check;
   try {
-    if (!url || !url.trim()) {
-      localStorage.removeItem("chordlab_backend_url");
+    if (!check.url) {
+      localStorage.removeItem(STORAGE_KEY);
     } else {
-      localStorage.setItem("chordlab_backend_url", url.trim().replace(/\/+$/, ""));
+      localStorage.setItem(STORAGE_KEY, check.url);
     }
   } catch {
     // ignore
   }
+  return check;
 }
 
-/**
- * Resolves an API path against the configured backend base URL.
- *
- * @param path - Absolute path string starting with `/` (e.g. `/api/lyrics`).
- * @returns Full URL string ready for use in `fetch`.
- */
 export function backendUrl(path: string): string {
   return `${getBackendBaseUrl()}${path}`;
 }
 
-/**
- * Wraps the browser's `fetch` with automatic JWT Bearer token injection from
- * `localStorage` and dual-network resilience (Cloudflare Tunnel <-> Local Wi-Fi).
- *
- * @param path - API path to call (resolved via `backendUrl`).
- * @param init - Optional `RequestInit` options forwarded to `fetch`.
- * @returns The raw `Response` promise.
- */
-export async function backendFetch(path: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  const token = localStorage.getItem("chordlab-user-token");
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const primaryUrl = backendUrl(path);
+export function getAuthToken(): string {
   try {
-    return await fetch(primaryUrl, { ...init, headers });
-  } catch (err) {
-    // If primary failed with network error, try automatic fallback
-    const isLocal = primaryUrl.startsWith("http://192.168.");
-    const fallbackBase = isLocal ? PERMANENT_BACKEND_URL : LOCAL_WIFI_BACKEND_URL;
-    if (fallbackBase && !primaryUrl.startsWith(fallbackBase)) {
-      try {
-        const fallbackUrl = `${fallbackBase}${path}`;
-        const res = await fetch(fallbackUrl, { ...init, headers });
-        if (res.ok) {
-          setBackendBaseUrl(fallbackBase);
-          return res;
-        }
-      } catch {
-        // fallback also failed, rethrow original error
-      }
-    }
-    throw err;
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
   }
 }
 
 /**
- * Calls an authenticated backend endpoint and deserialises the JSON response
- * body into the requested type `T`.  Throws an `Error` with a human-readable
- * message when the HTTP status is not OK.
- *
- * @param path - API path to call (resolved via `backendUrl`).
- * @param init - Optional `RequestInit` options forwarded to `backendFetch`.
- * @returns Parsed response body typed as `T`.
- * @throws {Error} When the server returns a non-2xx status.
+ * Single-origin authenticated fetch wrapper (no blind cross-host retries).
  */
+export async function backendFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return fetch(backendUrl(path), { ...init, headers });
+}
+
 export async function backendJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await backendFetch(path, init);
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { detail?: string; error?: string };
-    throw new Error(body.detail ?? body.error ?? "The API request failed.");
+    throw new Error(body.detail ?? body.error ?? `Request failed (HTTP ${response.status}).`);
   }
   return (await response.json()) as T;
 }

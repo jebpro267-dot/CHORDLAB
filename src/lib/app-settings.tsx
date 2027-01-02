@@ -221,12 +221,41 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
 };
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function safeHex(val: string | undefined, fallback: string): string {
+  return val && HEX_COLOR_RE.test(val) ? val : fallback;
+}
+
+function safeRadius(val: number | undefined, fallback: number): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
+  return Math.max(0, Math.min(2, val));
+}
+
 export function mergeAppSettings(raw: Partial<AppSettings> | null | undefined): AppSettings {
   const src = raw ?? {};
+  const mergedAppearance = { ...DEFAULT_APP_SETTINGS.appearance, ...(src.appearance ?? {}) };
+  mergedAppearance.primary_color = safeHex(
+    mergedAppearance.primary_color,
+    DEFAULT_APP_SETTINGS.appearance.primary_color,
+  );
+  mergedAppearance.accent_color = safeHex(
+    mergedAppearance.accent_color,
+    DEFAULT_APP_SETTINGS.appearance.accent_color,
+  );
+  mergedAppearance.border_radius = safeRadius(
+    mergedAppearance.border_radius,
+    DEFAULT_APP_SETTINGS.appearance.border_radius,
+  );
+  mergedAppearance.app_name =
+    typeof mergedAppearance.app_name === "string" && mergedAppearance.app_name.trim()
+      ? mergedAppearance.app_name.trim().slice(0, 60)
+      : DEFAULT_APP_SETTINGS.appearance.app_name;
+
   return {
     features: { ...DEFAULT_APP_SETTINGS.features, ...(src.features ?? {}) },
     navigation: { ...DEFAULT_APP_SETTINGS.navigation, ...(src.navigation ?? {}) },
-    appearance: { ...DEFAULT_APP_SETTINGS.appearance, ...(src.appearance ?? {}) },
+    appearance: mergedAppearance,
     layout: { ...DEFAULT_APP_SETTINGS.layout, ...(src.layout ?? {}) },
     content: { ...DEFAULT_APP_SETTINGS.content, ...(src.content ?? {}) },
     defaults: { ...DEFAULT_APP_SETTINGS.defaults, ...(src.defaults ?? {}) },
@@ -257,7 +286,13 @@ export function AppSettingsProvider({ children }: { children: ReactNode }) {
       return DEFAULT_APP_SETTINGS;
     }
   });
-  const [ready, setReady] = useState(true);
+  const [ready, setReady] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem(SETTINGS_CACHE_KEY));
+    } catch {
+      return true;
+    }
+  });
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -302,15 +337,17 @@ export function AppSettingsProvider({ children }: { children: ReactNode }) {
     root.setProperty("--popover", preset.surface);
     root.setProperty("--border", preset.border);
     root.setProperty("--sheet", preset.sheet);
-    root.setProperty("--radius", `${settings.appearance.border_radius || 0.9}rem`);
-    root.setProperty("--primary", settings.appearance.primary_color);
-    root.setProperty("--ring", settings.appearance.primary_color);
-    root.setProperty("--chord", settings.appearance.primary_color);
-    root.setProperty("--sidebar-primary", settings.appearance.primary_color);
-    root.setProperty("--accent", settings.appearance.accent_color);
-    root.setProperty("--beat", settings.appearance.accent_color);
-    root.setProperty("--chart-2", settings.appearance.accent_color);
-    document.title = settings.appearance.app_name;
+    root.setProperty("--radius", `${safeRadius(settings.appearance.border_radius, 0.9)}rem`);
+    const safePrimary = safeHex(settings.appearance.primary_color, DEFAULT_APP_SETTINGS.appearance.primary_color);
+    const safeAccent = safeHex(settings.appearance.accent_color, DEFAULT_APP_SETTINGS.appearance.accent_color);
+    root.setProperty("--primary", safePrimary);
+    root.setProperty("--ring", safePrimary);
+    root.setProperty("--chord", safePrimary);
+    root.setProperty("--sidebar-primary", safePrimary);
+    root.setProperty("--accent", safeAccent);
+    root.setProperty("--beat", safeAccent);
+    root.setProperty("--chart-2", safeAccent);
+    document.title = settings.appearance.app_name || DEFAULT_APP_SETTINGS.appearance.app_name;
   }, [settings]);
 
   return (

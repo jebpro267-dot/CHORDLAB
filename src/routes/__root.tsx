@@ -79,7 +79,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       {
         name: "viewport",
-        content: "width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1",
+        content: "width=device-width, initial-scale=1, viewport-fit=cover",
       },
       { title: "ChordLab — AI Chord & Lyric Sheets" },
       {
@@ -224,7 +224,7 @@ function AppFrame() {
                   {settings.appearance.app_name || "ChordLab"}
                 </span>
               </Link>
-              {auth.account?.role === "admin" && (
+              {auth.account?.role === "admin" && !auth.isOfflineGuest && (
                 <a
                   href="/admin/index.html"
                   title="Open Admin Console"
@@ -234,20 +234,25 @@ function AppFrame() {
                   ADMIN
                 </a>
               )}
+              {auth.isOfflineGuest && (
+                <span className="rounded border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-amber-300">
+                  OFFLINE
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
               <span className="hidden text-xs text-muted-foreground sm:inline-block max-w-[150px] truncate">
-                {auth.account?.email}
+                {auth.isOfflineGuest ? "Local library" : auth.account?.email}
               </span>
               <button
                 type="button"
                 onClick={() => {
                   void auth.signOut();
-                  toast.success("Signed out of ChordLab");
+                  toast.success(auth.isOfflineGuest ? "Sign in to access AI & cloud features" : "Signed out of ChordLab");
                 }}
-                title="Sign out of ChordLab"
-                aria-label="Sign out"
+                title={auth.isOfflineGuest ? "Sign in" : "Sign out of ChordLab"}
+                aria-label={auth.isOfflineGuest ? "Sign in" : "Sign out"}
                 className="group flex size-8 items-center justify-center rounded-lg border border-white/10 bg-card/60 text-muted-foreground transition-all duration-200 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 active:scale-95"
               >
                 <LogOut className="size-4 transition-transform group-hover:translate-x-0.5" strokeWidth={2} />

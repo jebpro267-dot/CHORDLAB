@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -40,8 +40,7 @@ import {
 import {
   getBackendBaseUrl,
   isNativePlatform,
-  LOCAL_WIFI_BACKEND_URL,
-  PERMANENT_BACKEND_URL,
+  validateBackendUrl,
 } from "./lib/backend";
 import "./styles.css";
 import "./admin.css";
@@ -107,14 +106,21 @@ interface CacheReport {
 
 const ADMIN_API_KEY = "chordlab_admin_backend_url";
 const ADMIN_TOKEN_KEY = "chordlab_admin_token";
-const DEAD_LEGACY_HOSTS = [
-  "onrender.com",
-  "certification-manga-framing-varied",
-  "enter-decent-blink-wallet",
+const LEGACY_CREDENTIAL_KEYS = [
+  "chordlab_admin_username",
+  "chordlab_admin_password",
+  "chordlab-saved-password",
 ];
 
-const DEFAULT_ADMIN_USERNAME = "jebin";
-const DEFAULT_ADMIN_PASSWORD = "jebpro@8898";
+function scrubLegacyAdminCreds() {
+  try {
+    for (const key of LEGACY_CREDENTIAL_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const PAGES: { id: AdminPageId; label: string; subtitle: string; Icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Overview", subtitle: "Live metrics & health diagnostics", Icon: LayoutDashboard },
@@ -180,17 +186,18 @@ function getApiBase(): string {
   try {
     const custom = localStorage.getItem(ADMIN_API_KEY);
     if (custom && custom.trim()) {
-      const trimmed = custom.trim().replace(/\/+$/, "");
-      if (!DEAD_LEGACY_HOSTS.some((host) => trimmed.includes(host))) {
-        return trimmed;
-      }
+      const check = validateBackendUrl(custom);
+      if (check.ok) return check.url;
       localStorage.removeItem(ADMIN_API_KEY);
     }
   } catch {
     // Ignore storage errors
   }
-  const envUrl = (import.meta.env["VITE_BACKEND_URL"] || "").replace(/\/+$/, "");
-  if (envUrl && !DEAD_LEGACY_HOSTS.some((host) => envUrl.includes(host))) return envUrl;
+  const envUrl = String(import.meta.env["VITE_BACKEND_URL"] || "").trim();
+  if (envUrl) {
+    const check = validateBackendUrl(envUrl);
+    if (check.ok) return check.url;
+  }
   if (isNativePlatform()) {
     return getBackendBaseUrl().replace(/\/+$/, "");
   }
@@ -229,26 +236,7 @@ function formatBytes(bytes: number): string {
 
 async function adminFetch(path: string, init?: RequestInit): Promise<Response> {
   const base = getApiBase();
-  try {
-    return await fetch(`${base}${path}`, init);
-  } catch (err) {
-    if (isNativePlatform()) {
-      const isLocal = base.startsWith("http://192.168.");
-      const fallback = isLocal ? PERMANENT_BACKEND_URL : LOCAL_WIFI_BACKEND_URL;
-      if (fallback && fallback !== base) {
-        const res = await fetch(`${fallback}${path}`, init);
-        if (res.ok) {
-          try {
-            localStorage.setItem(ADMIN_API_KEY, fallback);
-          } catch {
-            // ignore
-          }
-          return res;
-        }
-      }
-    }
-    throw err;
-  }
+  return fetch(`${base}${path}`, init);
 }
 
 async function adminRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
@@ -269,26 +257,15 @@ async function adminRequest<T>(path: string, token: string, init?: RequestInit):
 
 function AdminApp() {
   const [token, setToken] = useState(() => {
+    scrubLegacyAdminCreds();
     try {
       return sessionStorage.getItem(ADMIN_TOKEN_KEY) || "";
     } catch {
       return "";
     }
   });
-  const [username, setUsername] = useState(() => {
-    try {
-      return localStorage.getItem("chordlab_admin_username") || DEFAULT_ADMIN_USERNAME;
-    } catch {
-      return DEFAULT_ADMIN_USERNAME;
-    }
-  });
-  const [password, setPassword] = useState(() => {
-    try {
-      return localStorage.getItem("chordlab_admin_password") || DEFAULT_ADMIN_PASSWORD;
-    } catch {
-      return DEFAULT_ADMIN_PASSWORD;
-    }
-  });
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
 
   const [page, setPage] = useState<AdminPageId>(() => readHashPage());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -327,6 +304,17 @@ function AdminApp() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // Warn before closing tab with unsaved settings edits
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty]);
+
   function navigate(target: AdminPageId) {
     setPage(target);
     setMobileMenuOpen(false);
@@ -352,13 +340,6 @@ function AdminApp() {
   async function loadAll(tokenToUse: string) {
     setBusy(true);
     setError("");
-    // Enter dashboard immediately on valid token instead of blocking on external health probes.
-    setToken(tokenToUse);
-    try {
-      sessionStorage.setItem(ADMIN_TOKEN_KEY, tokenToUse);
-    } catch {
-      // ignore
-    }
     try {
       const [config, ov, usr, cache] = await Promise.all([
         adminRequest<Partial<AppSettings>>("/api/admin/settings", tokenToUse),
@@ -366,6 +347,13 @@ function AdminApp() {
         adminRequest<{ users: AdminUserRow[] }>("/api/admin/users", tokenToUse),
         adminRequest<CacheReport>("/api/admin/cache", tokenToUse),
       ]);
+      // Only persist and enter the console AFTER the server validates the admin token.
+      setToken(tokenToUse);
+      try {
+        sessionStorage.setItem(ADMIN_TOKEN_KEY, tokenToUse);
+      } catch {
+        // ignore
+      }
       const merged = mergeAppSettings(config);
       setSettings(merged);
       setSavedSnapshot(JSON.stringify(merged));
@@ -382,8 +370,13 @@ function AdminApp() {
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : "Could not connect to the admin API.";
       setError(msg);
-      if (msg.includes("401") || msg.toLowerCase().includes("sign in")) {
-        void signOut();
+      if (msg.includes("401") || msg.includes("403") || msg.toLowerCase().includes("sign in")) {
+        try {
+          sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        } catch {
+          // ignore
+        }
+        setToken("");
       }
     } finally {
       setBusy(false);
@@ -424,12 +417,8 @@ function AdminApp() {
       if (!response.ok || !result.token) {
         throw new Error(result.detail ?? "Username or password is incorrect.");
       }
-      try {
-        localStorage.setItem("chordlab_admin_username", username.trim());
-        localStorage.setItem("chordlab_admin_password", password);
-      } catch {
-        // ignore
-      }
+      scrubLegacyAdminCreds();
+      setPassword("");
       await loadAll(result.token);
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : "Could not sign in.";
@@ -482,6 +471,7 @@ function AdminApp() {
   }
 
   async function resetToDefaults() {
+    if (!window.confirm("Reset all ChordLab app settings back to factory defaults?")) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -503,6 +493,7 @@ function AdminApp() {
   }
 
   async function clearCache() {
+    if (!window.confirm("Delete all cached downloaded audio files on the server?")) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -549,6 +540,10 @@ function AdminApp() {
 
   async function updateRole(user: AdminUserRow) {
     const nextRole = user.role === "admin" ? "user" : "admin";
+    const label = user.email || user.username || user.id;
+    if (!window.confirm(`Change role of "${label}" to ${nextRole.toUpperCase()}? Their active sessions will be revoked.`)) {
+      return;
+    }
     setBusy(true);
     setError("");
     setMessage("");
@@ -567,8 +562,8 @@ function AdminApp() {
   }
 
   async function submitResetPassword(userId: string) {
-    if (resetPass.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (resetPass.length < 8) {
+      setError("Password must be at least 8 characters.");
       return;
     }
     setBusy(true);
@@ -609,6 +604,7 @@ function AdminApp() {
   }
 
   async function deleteAccount(userId: string) {
+    if (!window.confirm("Permanently delete this user account and revoke all of its sessions?")) return;
     setBusy(true);
     setError("");
     setMessage("");
@@ -698,12 +694,7 @@ function AdminApp() {
               type="text"
               autoComplete="username"
               value={username}
-              onChange={(event) => {
-                setUsername(event.target.value);
-                try {
-                  localStorage.setItem("chordlab_admin_username", event.target.value);
-                } catch {}
-              }}
+              onChange={(event) => setUsername(event.target.value)}
               className="admin-input w-full pl-10"
               required
             />
@@ -717,12 +708,7 @@ function AdminApp() {
             type="password"
             autoComplete="current-password"
             value={password}
-            onChange={(event) => {
-              setPassword(event.target.value);
-              try {
-                localStorage.setItem("chordlab_admin_password", event.target.value);
-              } catch {}
-            }}
+            onChange={(event) => setPassword(event.target.value)}
             className="admin-input mt-1.5 w-full"
             required
           />
@@ -752,7 +738,7 @@ function AdminApp() {
                   <input
                     id="admin-server-url"
                     type="text"
-                    placeholder="Same-origin or https://...trycloudflare.com"
+                    placeholder="Same-origin or https://api.example.com"
                     value={serverInput}
                     onChange={(event) => setServerInput(event.target.value)}
                     className="admin-input min-w-0 flex-1 font-mono text-xs"
@@ -761,13 +747,20 @@ function AdminApp() {
                     type="button"
                     className="admin-quiet shrink-0"
                     onClick={() => {
-                      const cleaned = serverInput.trim().replace(/\/+$/, "");
+                      const check = validateBackendUrl(serverInput);
+                      if (!check.ok) {
+                        setError(check.error);
+                        return;
+                      }
                       try {
-                        if (cleaned) localStorage.setItem(ADMIN_API_KEY, cleaned);
+                        if (check.url) localStorage.setItem(ADMIN_API_KEY, check.url);
                         else localStorage.removeItem(ADMIN_API_KEY);
-                      } catch {}
+                      } catch {
+                        // ignore storage errors
+                      }
+                      setServerInput(check.url);
                       setError("");
-                      setMessage(cleaned ? `API set to ${cleaned}` : "API reset to auto (same-origin)");
+                      setMessage(check.url ? `API set to ${check.url}` : "API reset to auto (same-origin)");
                     }}
                   >
                     Save
@@ -779,34 +772,33 @@ function AdminApp() {
                     className="text-primary underline"
                     onClick={() => {
                       setServerInput("");
-                      try { localStorage.removeItem(ADMIN_API_KEY); } catch {}
+                      try {
+                        localStorage.removeItem(ADMIN_API_KEY);
+                      } catch {
+                        // ignore storage errors
+                      }
                       setError("");
                     }}
                   >
                     Auto (same-origin)
                   </button>
-                  <button
-                    type="button"
-                    className="text-muted-foreground underline hover:text-foreground"
-                    onClick={() => {
-                      setServerInput(PERMANENT_BACKEND_URL);
-                      try { localStorage.setItem(ADMIN_API_KEY, PERMANENT_BACKEND_URL); } catch {}
-                      setError("");
-                    }}
-                  >
-                    Active tunnel
-                  </button>
-                  <button
-                    type="button"
-                    className="text-muted-foreground underline hover:text-foreground"
-                    onClick={() => {
-                      setServerInput(LOCAL_WIFI_BACKEND_URL);
-                      try { localStorage.setItem(ADMIN_API_KEY, LOCAL_WIFI_BACKEND_URL); } catch {}
-                      setError("");
-                    }}
-                  >
-                    Local Wi-Fi
-                  </button>
+                  {!import.meta.env.PROD && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground underline hover:text-foreground"
+                      onClick={() => {
+                        setServerInput("http://localhost:8000");
+                        try {
+                          localStorage.setItem(ADMIN_API_KEY, "http://localhost:8000");
+                        } catch {
+                          // ignore storage errors
+                        }
+                        setError("");
+                      }}
+                    >
+                      Local dev (localhost:8000)
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -1667,10 +1659,10 @@ function AdminApp() {
                     required
                   />
                   <label className="block text-xs font-semibold text-muted-foreground">
-                    Password (min 6)
+                    Password (min 8)
                     <input
                       type="password"
-                      minLength={6}
+                      minLength={8}
                       required
                       value={newUserPass}
                       onChange={(e) => setNewUserPass(e.target.value)}
@@ -1878,12 +1870,20 @@ function AdminApp() {
                     type="button"
                     className="admin-quiet"
                     onClick={() => {
-                      const cleaned = serverInput.trim().replace(/\/+$/, "");
+                      const check = validateBackendUrl(serverInput);
+                      if (!check.ok) {
+                        setError(check.error);
+                        return;
+                      }
                       try {
-                        if (cleaned) localStorage.setItem(ADMIN_API_KEY, cleaned);
+                        if (check.url) localStorage.setItem(ADMIN_API_KEY, check.url);
                         else localStorage.removeItem(ADMIN_API_KEY);
-                      } catch {}
-                      setMessage(cleaned ? `Saved endpoint: ${cleaned}` : "Reset to automatic same-origin endpoint.");
+                      } catch {
+                        // ignore storage errors
+                      }
+                      setServerInput(check.url);
+                      setError("");
+                      setMessage(check.url ? `Saved endpoint: ${check.url}` : "Reset to automatic same-origin endpoint.");
                     }}
                   >
                     Save endpoint

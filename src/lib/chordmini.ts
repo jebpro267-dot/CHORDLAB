@@ -195,8 +195,9 @@ export function parseChords(payload: Json): ChordEvent[] {
     if (!item || typeof item !== "object") continue;
     const o = item as Json;
     const start = num(o["start"]) ?? num(o["start_time"]) ?? num(o["time"]) ?? num(o["timestamp"]);
-    const end =
-      num(o["end"]) ?? num(o["end_time"]) ?? num(o["endTime"]) ?? num(o["duration"]);
+    const rawEnd = num(o["end"]) ?? num(o["end_time"]) ?? num(o["endTime"]);
+    const rawDuration = num(o["duration"]);
+    const end = rawEnd !== null ? rawEnd : start !== null && rawDuration !== null && rawDuration > 0 ? start + rawDuration : null;
     const labelRaw =
       o["chord"] ?? o["label"] ?? o["name"] ?? o["chord_label"] ?? o["chordLabel"];
     if (start === null || typeof labelRaw !== "string") continue;
@@ -432,9 +433,9 @@ export async function analyzeWithChordMini(
 
   try {
     const res = await backendFetch("/api/chordmini", { method: "POST", body });
-    const json = (await res.json()) as Json;
-    if (!json["ok"]) {
-      return { ok: false, reason: String(json["reason"] ?? "ChordMini is unavailable") };
+    const json = (await res.json().catch(() => ({}))) as Json;
+    if (!res.ok || !json["ok"]) {
+      return { ok: false, reason: String(json["reason"] ?? json["detail"] ?? `ChordMini returned HTTP ${res.status}`) };
     }
     const analysis = toAnalysisResult(
       (json["beats"] ?? {}) as Json,

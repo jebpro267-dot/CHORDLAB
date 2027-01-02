@@ -28,4 +28,4 @@ echo "Press Ctrl+C to stop the server."
 echo "==================================================="
 echo ""
 
-exec uvicorn backend.main:app --host "${HOST}" --port "${PORT}" --workers "${WORKERS:-2}"
+exec uvicorn backend.main:app --host "${HOST}" --port "${PORT}" --workers "${WORKERS:-1}"

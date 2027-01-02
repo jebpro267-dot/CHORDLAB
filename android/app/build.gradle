@@ -18,8 +18,11 @@ android {
     }
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Configure release signing via environment variables (never commit keystores or passwords):
+            //   CHORDLAB_KEYSTORE_PATH, CHORDLAB_KEYSTORE_PASSWORD, CHORDLAB_KEY_ALIAS, CHORDLAB_KEY_PASSWORD
+            minifyEnabled true
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }

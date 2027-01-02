@@ -163,14 +163,10 @@ function midiToFreq(midi: number, a4Hz: number): number {
   return a4Hz * Math.pow(2, (midi - 69) / 12);
 }
 
-function playPluckedTone(frequency: number, muted: boolean) {
-  if (muted || typeof window === "undefined") return;
+function playPluckedTone(ctx: AudioContext, frequency: number, muted: boolean) {
+  if (muted) return;
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") void ctx.resume();
     const now = ctx.currentTime;
 
     const master = ctx.createGain();
@@ -205,21 +201,15 @@ function playPluckedTone(frequency: number, muted: boolean) {
     osc2.start(now);
     osc1.stop(now + 1.9);
     osc2.stop(now + 1.9);
-
-    window.setTimeout(() => void ctx.close(), 2100);
   } catch {
     // Audio playback may be blocked
   }
 }
 
-function playLockChime(muted: boolean) {
-  if (muted || typeof window === "undefined") return;
+function playLockChime(ctx: AudioContext, muted: boolean) {
+  if (muted) return;
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") void ctx.resume();
     const now = ctx.currentTime;
     [880, 1318.5].forEach((hz, i) => {
       const osc = ctx.createOscillator();
@@ -234,7 +224,6 @@ function playLockChime(muted: boolean) {
       osc.start(now + i * 0.06);
       osc.stop(now + i * 0.06 + 0.4);
     });
-    window.setTimeout(() => void ctx.close(), 600);
   } catch {
     // ignore
   }
@@ -290,8 +279,21 @@ function TunerPage() {
   const lockChimedRef = useRef<string | null>(null);
 
   const ctxRef = useRef<AudioContext | null>(null);
+  const toneCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  function getToneContext(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    if (toneCtxRef.current && toneCtxRef.current.state !== "closed") return toneCtxRef.current;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    toneCtxRef.current = new AudioCtx();
+    return toneCtxRef.current;
+  }
 
   presetRef.current = preset;
   a4Ref.current = a4Hz;
@@ -310,7 +312,17 @@ function TunerPage() {
     if (preset.isChromatic) setAutoMode(true);
   }, [preset]);
 
-  useEffect(() => () => cleanup(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cleanup();
+      if (toneCtxRef.current && toneCtxRef.current.state !== "closed") {
+        void toneCtxRef.current.close().catch(() => {});
+        toneCtxRef.current = null;
+      }
+    };
+  }, []);
 
   function cleanup() {
     cancelAnimationFrame(rafRef.current);
@@ -323,6 +335,10 @@ function TunerPage() {
   async function start() {
     try {
       const stream = await getMicrophoneStream();
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       const ctx = new AudioContext();
       ctxRef.current = ctx;
@@ -406,7 +422,8 @@ function TunerPage() {
               }
               if (lockChimedRef.current !== lockId) {
                 lockChimedRef.current = lockId;
-                playLockChime(!soundRef.current);
+                const tCtx = getToneContext();
+                if (tCtx) playLockChime(tCtx, !soundRef.current);
               }
             }
           } else {
@@ -450,7 +467,8 @@ function TunerPage() {
     const hz = midiToFreq(s.midi, a4Hz);
     setTargetFreq(Math.round(hz * 10) / 10);
     setNoteLabel(s.label);
-    playPluckedTone(hz, !soundEnabled);
+    const tCtx = getToneContext();
+    if (tCtx) playPluckedTone(tCtx, hz, !soundEnabled);
   }
 
   const activeStringId = autoMode ? detectedStringId : selectedStringId;

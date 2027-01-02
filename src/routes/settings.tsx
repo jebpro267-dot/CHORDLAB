@@ -77,11 +77,9 @@ import { useAuth } from "@/lib/auth";
 import { useAppSettings } from "@/lib/app-settings";
 
 import {
-  backendFetch,
   getBackendBaseUrl,
-  LOCAL_WIFI_BACKEND_URL,
-  PERMANENT_BACKEND_URL,
   setBackendBaseUrl,
+  validateBackendUrl,
 } from "@/lib/backend";
 
 import { clearAudioStore } from "@/lib/audio-store";
@@ -126,32 +124,32 @@ export function SettingsPage() {
   const [pingStatus, setPingStatus] = useState<"idle" | "testing" | "online" | "offline">("idle");
 
   const [pingLatency, setPingLatency] = useState<number | null>(null);
+  const [serverDiagnostics, setServerDiagnostics] = useState<{
+    status?: string;
+    version?: string;
+    engine?: string;
+    features?: string;
+  } | null>(null);
 
 
 
-  // Audio & Engine preferences (stored in localStorage)
+  // Audio & Engine preferences (stored in localStorage and consumed by Analyze & WelcomeScreen)
 
   const [defaultEngine, setDefaultEngine] = useState(() => {
 
-    return localStorage.getItem("chordlab_pref_engine") || "tensorflow";
+    return localStorage.getItem("chordlab_pref_engine") || settings.defaults.analysis_engine;
 
   });
 
   const [defaultLanguage, setDefaultLanguage] = useState(() => {
 
-    return localStorage.getItem("chordlab_pref_language") || "auto";
+    return localStorage.getItem("chordlab_pref_language") || settings.defaults.acr_language;
 
   });
 
   const [romanizeStyle, setRomanizeStyle] = useState(() => {
 
-    return localStorage.getItem("chordlab_pref_romanize") || "tanglish";
-
-  });
-
-  const [sampleRate, setSampleRate] = useState(() => {
-
-    return localStorage.getItem("chordlab_pref_samplerate") || "44100";
+    return localStorage.getItem("chordlab_pref_romanize") || settings.defaults.romanization_style;
 
   });
 
@@ -182,8 +180,16 @@ export function SettingsPage() {
 
 
   async function testServerPing(urlToTest?: string) {
+    const check = validateBackendUrl(urlToTest ?? serverUrl);
+    if (!check.ok) {
+      setPingStatus("offline");
+      setPingLatency(null);
+      setServerDiagnostics(null);
+      toast.error(check.error);
+      return;
+    }
 
-    const target = (urlToTest ?? serverUrl).trim().replace(/\/+$/, "");
+    const target = check.url;
 
     setPingStatus("testing");
 
@@ -198,10 +204,15 @@ export function SettingsPage() {
       const duration = Math.round(performance.now() - start);
 
       if (res.ok) {
-
+        const body = (await res.json().catch(() => ({}))) as { status?: string; version?: string };
         setPingStatus("online");
-
         setPingLatency(duration);
+        setServerDiagnostics({
+          status: body.status || "ok",
+          version: body.version || "reported",
+          engine: settings.features.tensorflow_analysis ? "Enabled" : "Paused by admin",
+          features: `${Object.values(settings.features).filter(Boolean).length}/${Object.keys(settings.features).length} active`,
+        });
 
         toast.success(`Server online (${duration}ms ping)`);
 
@@ -210,6 +221,7 @@ export function SettingsPage() {
         setPingStatus("offline");
 
         setPingLatency(null);
+        setServerDiagnostics(null);
 
         toast.error(`Server returned HTTP ${res.status}`);
 
@@ -220,6 +232,7 @@ export function SettingsPage() {
       setPingStatus("offline");
 
       setPingLatency(null);
+      setServerDiagnostics(null);
 
       toast.error("Could not reach backend server.");
 
@@ -230,26 +243,32 @@ export function SettingsPage() {
 
 
   function handleSaveServer() {
-
-    setBackendBaseUrl(serverUrl);
+    const res = setBackendBaseUrl(serverUrl);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setServerUrl(res.url);
 
     toast.success("Backend server URL updated & saved!");
 
-    void testServerPing(serverUrl);
+    void testServerPing(res.url);
 
   }
 
 
 
   function handlePresetSelect(preset: string) {
+    const res = setBackendBaseUrl(preset);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setServerUrl(res.url);
 
-    setServerUrl(preset);
+    toast.success(`Switched to preset: ${res.url || "Same-Origin"}`);
 
-    setBackendBaseUrl(preset);
-
-    toast.success(`Switched to preset: ${preset || "Vite Dev Proxy"}`);
-
-    void testServerPing(preset);
+    void testServerPing(res.url);
 
   }
 
@@ -309,31 +328,43 @@ export function SettingsPage() {
 
       try {
 
-        const parsed = JSON.parse(event.target?.result as string) as Song[];
+        const parsed: unknown = JSON.parse(String(event.target?.result ?? ""));
 
         if (Array.isArray(parsed)) {
 
           let imported = 0;
+          let skipped = 0;
 
-          parsed.forEach((s) => {
+          parsed.forEach((raw) => {
+            const s = raw as Partial<Song> | null;
+            const hasValidAnalysis =
+              s &&
+              s.analysis &&
+              typeof s.analysis === "object" &&
+              Array.isArray(s.analysis.chords) &&
+              typeof s.analysis.bpm === "number" &&
+              typeof s.analysis.key === "string";
 
-            if (s.id && s.title) {
-
-              saveSong(s);
-
+            if (s && typeof s.id === "string" && s.id.trim() && typeof s.title === "string" && hasValidAnalysis) {
+              saveSong(s as Song);
               imported++;
-
+            } else {
+              skipped++;
             }
-
           });
 
           setSongCount(listSongs().length);
-
-          toast.success(`Imported ${imported} song(s) into your library!`);
+          if (imported === 0) {
+            toast.error("No valid ChordLab songs found in that backup file.");
+          } else if (skipped > 0) {
+            toast.success(`Imported ${imported} song(s); skipped ${skipped} invalid item(s).`);
+          } else {
+            toast.success(`Imported ${imported} song(s) into your library!`);
+          }
 
         } else {
 
-          toast.error("Invalid backup format");
+          toast.error("Invalid backup format (expected a JSON array of songs)");
 
         }
 
@@ -346,6 +377,7 @@ export function SettingsPage() {
     };
 
     reader.readAsText(file);
+    e.target.value = "";
 
   }
 
@@ -407,31 +439,27 @@ export function SettingsPage() {
 
         {/* Account & Profile */}
 
-        {/* Administrator Portal */}
-        <section className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 shadow-sm backdrop-blur-md">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
-                <ShieldCheck className="size-5" />
+        {/* Administrator Portal (visible strictly to authenticated admin accounts) */}
+        {auth.account?.role === "admin" && !auth.isOfflineGuest && (
+          <section className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 shadow-sm backdrop-blur-md">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex size-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
+                  <ShieldCheck className="size-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">Administrator Console</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Feature flags, live model diagnostics &amp; accounts.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">Administrator Console</h3>
-                <p className="text-xs text-muted-foreground">
-                  Feature flags, live model diagnostics & accounts.
-                </p>
-              </div>
+              <Button asChild size="sm" className="bg-amber-500 hover:bg-amber-400 text-black font-semibold shrink-0">
+                <a href="/admin/index.html">Open Admin</a>
+              </Button>
             </div>
-            <Button asChild size="sm" className="bg-amber-500 hover:bg-amber-400 text-black font-semibold shrink-0">
-              <a href="/admin/index.html">Open Admin</a>
-            </Button>
-          </div>
-          <div className="mt-3 rounded-lg bg-black/25 p-2.5 text-[11px] text-muted-foreground">
-            <span className="font-medium text-foreground">Web Browser Access:</span> Visit{" "}
-            <span className="font-mono text-primary font-medium">
-              {getBackendBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "")}/admin
-            </span> (User: <span className="font-mono text-amber-400">jebin</span> / Pass: <span className="font-mono text-amber-400">jebpro@8898</span>).
-          </div>
-        </section>
+          </section>
+        )}
 
         <section className="rounded-2xl border border-white/10 bg-card/60 p-4 shadow-sm backdrop-blur-md">
 
@@ -447,17 +475,19 @@ export function SettingsPage() {
 
             <div>
 
-              <p className="text-sm font-medium">{auth.account?.email || "Guest User"}</p>
+              <p className="text-sm font-medium">{auth.isOfflineGuest ? "Offline Mode" : auth.account?.email || "Signed out"}</p>
 
               <div className="mt-0.5 flex items-center gap-2">
 
                 <span className="inline-flex items-center rounded-md bg-primary/20 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
 
-                  {auth.account?.role?.toUpperCase() || "USER"}
+                  {auth.isOfflineGuest ? "OFFLINE" : auth.account?.role?.toUpperCase() || "USER"}
 
                 </span>
 
-                <span className="text-[11px] text-muted-foreground">Session active</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {auth.isOfflineGuest ? "On-device library only" : "Session active"}
+                </span>
 
               </div>
 
@@ -473,7 +503,7 @@ export function SettingsPage() {
 
                 void auth.signOut();
 
-                toast.success("Signed out of ChordLab");
+                toast.success(auth.isOfflineGuest ? "Ready to sign in" : "Signed out of ChordLab");
 
               }}
 
@@ -483,7 +513,7 @@ export function SettingsPage() {
 
               <LogOut className="size-3.5" />
 
-              Sign out
+              {auth.isOfflineGuest ? "Sign in" : "Sign out"}
 
             </Button>
 
@@ -583,7 +613,7 @@ export function SettingsPage() {
 
                   onChange={(e) => setServerUrl(e.target.value)}
 
-                  placeholder={PERMANENT_BACKEND_URL}
+                  placeholder="https://api.example.com (blank = same-origin)"
 
                   className="font-mono text-xs"
 
@@ -615,35 +645,15 @@ export function SettingsPage() {
 
                   type="button"
 
-                  onClick={() => handlePresetSelect(PERMANENT_BACKEND_URL)}
+                  onClick={() => handlePresetSelect("")}
 
                   className="flex flex-col items-start rounded-xl border border-primary/40 bg-primary/10 p-2.5 text-left transition hover:border-primary"
 
                 >
 
-                  <span className="text-xs font-semibold text-primary">Cloudflare Tunnel (Online)</span>
+                  <span className="text-xs font-semibold text-primary">Same-Origin (Default)</span>
 
-                  <span className="font-mono text-[10px] text-muted-foreground truncate w-full">
-                    {PERMANENT_BACKEND_URL.replace(/^https?:\/\//, "")}
-                  </span>
-
-                </button>
-
-                <button
-
-                  type="button"
-
-                  onClick={() => handlePresetSelect(LOCAL_WIFI_BACKEND_URL)}
-
-                  className="flex flex-col items-start rounded-xl border border-white/10 bg-background/50 p-2.5 text-left transition hover:border-primary/50"
-
-                >
-
-                  <span className="text-xs font-semibold text-foreground">Local PC Wi-Fi (Ultra Fast)</span>
-
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {LOCAL_WIFI_BACKEND_URL.replace(/^https?:\/\//, "")}
-                  </span>
+                  <span className="font-mono text-[10px] text-muted-foreground">Configured host / proxy</span>
 
                 </button>
 
@@ -663,39 +673,23 @@ export function SettingsPage() {
 
                 </button>
 
-                <button
-
-                  type="button"
-
-                  onClick={() => handlePresetSelect("http://10.0.2.2:8000")}
-
-                  className="flex flex-col items-start rounded-xl border border-white/10 bg-background/50 p-2.5 text-left transition hover:border-primary/50"
-
-                >
-
-                  <span className="text-xs font-semibold text-foreground">Android Emulator</span>
-
-                  <span className="font-mono text-[10px] text-muted-foreground">10.0.2.2:8000</span>
-
-                </button>
-
-                <button
-
-                  type="button"
-
-                  onClick={() => handlePresetSelect("")}
-
-                  className="flex flex-col items-start rounded-xl border border-white/10 bg-background/50 p-2.5 text-left transition hover:border-primary/50"
-
-                >
-
-                  <span className="text-xs font-semibold text-foreground">Same-Origin (Proxy)</span>
-
-                  <span className="font-mono text-[10px] text-muted-foreground">Default dev port</span>
-
-                </button>
+                {!import.meta.env.PROD && (
+                  <button
+                    type="button"
+                    onClick={() => handlePresetSelect("http://10.0.2.2:8000")}
+                    className="flex flex-col items-start rounded-xl border border-white/10 bg-background/50 p-2.5 text-left transition hover:border-primary/50"
+                  >
+                    <span className="text-xs font-semibold text-foreground">Android Emulator (Dev)</span>
+                    <span className="font-mono text-[10px] text-muted-foreground">10.0.2.2:8000</span>
+                  </button>
+                )}
 
               </div>
+
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                Release builds require an HTTPS server URL for remote backends. Configure{" "}
+                <span className="font-mono">VITE_BACKEND_URL</span> at build time or enter it above.
+              </p>
 
             </div>
 
@@ -915,46 +909,6 @@ export function SettingsPage() {
 
             </div>
 
-
-
-            <div>
-
-              <Label className="text-xs text-muted-foreground">Processing Sample Rate</Label>
-
-              <Select
-
-                value={sampleRate}
-
-                onValueChange={(val) => {
-
-                  setSampleRate(val);
-
-                  handleSavePreference("chordlab_pref_samplerate", val);
-
-                }}
-
-              >
-
-                <SelectTrigger className="mt-1">
-
-                  <SelectValue />
-
-                </SelectTrigger>
-
-                <SelectContent>
-
-                  <SelectItem value="44100">44,100 Hz (Standard Fidelity)</SelectItem>
-
-                  <SelectItem value="48000">48,000 Hz (Professional Studio)</SelectItem>
-
-                  <SelectItem value="22050">22,050 Hz (High-Speed Analysis)</SelectItem>
-
-                </SelectContent>
-
-              </Select>
-
-            </div>
-
           </div>
 
         </section>
@@ -1082,43 +1036,65 @@ export function SettingsPage() {
           <div className="space-y-1.5 font-mono text-[11px] text-muted-foreground">
 
             <div className="flex justify-between">
-
-              <span>ChordLab Core:</span>
-
-              <span className="font-semibold text-foreground">v2.5.0 Pro</span>
-
+              <span>API Status:</span>
+              <span
+                className={
+                  pingStatus === "online"
+                    ? "text-emerald-400"
+                    : pingStatus === "testing"
+                      ? "text-amber-400"
+                      : "text-red-400"
+                }
+              >
+                {pingStatus === "online"
+                  ? `Online (${pingLatency ?? "?"}ms)`
+                  : pingStatus === "testing"
+                    ? "Checking..."
+                    : "Offline / Unreachable"}
+              </span>
             </div>
 
             <div className="flex justify-between">
+              <span>Server Endpoint:</span>
+              <span className="truncate max-w-[200px] text-foreground">
+                {getBackendBaseUrl() || "Same-origin"}
+              </span>
+            </div>
 
+            <div className="flex justify-between">
               <span>WebAudio API:</span>
-
-              <span className="text-emerald-400">Supported (Low Latency)</span>
-
+              <span className={typeof window !== "undefined" && ("AudioContext" in window || "webkitAudioContext" in window) ? "text-emerald-400" : "text-red-400"}>
+                {typeof window !== "undefined" && ("AudioContext" in window || "webkitAudioContext" in window)
+                  ? "Supported"
+                  : "Unavailable"}
+              </span>
             </div>
 
             <div className="flex justify-between">
-
-              <span>Demucs Separation:</span>
-
-              <span className="text-emerald-400">Active (4-Stem Studio)</span>
-
+              <span>Stem Separation:</span>
+              <span className={settings.features.stem_separation ? "text-emerald-400" : "text-amber-400"}>
+                {settings.features.stem_separation ? "Enabled" : "Paused"}
+              </span>
             </div>
 
             <div className="flex justify-between">
-
-              <span>Gemini AI Engine:</span>
-
-              <span className="text-emerald-400">gemini-3.8-flash</span>
-
+              <span>TensorFlow ACR:</span>
+              <span className={settings.features.tensorflow_analysis ? "text-emerald-400" : "text-amber-400"}>
+                {serverDiagnostics?.engine || (settings.features.tensorflow_analysis ? "Enabled" : "Paused")}
+              </span>
             </div>
 
             <div className="flex justify-between">
+              <span>Configured Lyrics Model:</span>
+              <span className="text-foreground">{settings.limits.gemini_model}</span>
+            </div>
 
-              <span>Microphone Driver:</span>
-
-              <span className="text-emerald-400">Auto-Fallback Enabled</span>
-
+            <div className="flex justify-between">
+              <span>Active Feature Flags:</span>
+              <span className="text-foreground">
+                {serverDiagnostics?.features ||
+                  `${Object.values(settings.features).filter(Boolean).length}/${Object.keys(settings.features).length} active`}
+              </span>
             </div>
 
           </div>

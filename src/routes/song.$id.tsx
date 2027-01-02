@@ -57,6 +57,7 @@ import { buildSheet, sheetToText, uniqueChords } from "@/lib/sheet";
 import { deleteSong, getSong, saveSong, type Song } from "@/lib/storage";
 
 import { backendUrl } from "@/lib/backend";
+import { transposeChord } from "@/lib/chords";
 
 
 
@@ -159,29 +160,25 @@ function SongPage() {
 
 
   useEffect(() => {
-
+    let active = true;
     let url: string | null = null;
+    setAudioUrl(null);
+    setPlaying(false);
+    setTime(0);
 
     void getAudio(id).then((blob) => {
-
+      if (!active) return;
       if (blob) {
-
         url = URL.createObjectURL(blob);
-
         setAudioUrl(url);
-
       } else if (song?.audioUrl) {
-
         setAudioUrl(backendUrl(song.audioUrl));
-
       }
-
     });
 
     return () => {
-
+      active = false;
       if (url) URL.revokeObjectURL(url);
-
     };
 
   }, [id, song?.audioUrl]);
@@ -558,7 +555,9 @@ function SongPage() {
 
               <div className="chord-token text-2xl leading-none">
 
-                {activeChord && activeChord.label !== "N" ? activeChord.label : "—"}
+                {activeChord && activeChord.label !== "N"
+                  ? transposeChord(activeChord.label, effectiveTranspose, useFlats)
+                  : "—"}
 
               </div>
 
@@ -604,7 +603,14 @@ function SongPage() {
 
 
 
-      <StudioPanel song={song} />
+      <StudioPanel
+        song={song}
+        onPositionChange={(pos, studioPlaying) => {
+          if (studioPlaying || !playing) {
+            setTime(pos);
+          }
+        }}
+      />
 
 
 

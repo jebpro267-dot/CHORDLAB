@@ -91,16 +91,19 @@ def _isolate_vocals_demucs(samples: Any, sr: int, timeout_s: int = 180) -> tuple
     demucs_python = os.getenv("DEMUCS_PYTHON") or sys.executable or shutil.which("python") or "python"
 
     env = os.environ.copy()
-    try:
-        import imageio_ffmpeg
-        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-        ffmpeg_dir = os.path.dirname(ffmpeg_exe)
-        target_ffmpeg = os.path.join(ffmpeg_dir, "ffmpeg.exe")
-        if not os.path.exists(target_ffmpeg):
-            shutil.copyfile(ffmpeg_exe, target_ffmpeg)
-        env["PATH"] = ffmpeg_dir + os.pathsep + env.get("PATH", "")
-    except Exception:
-        pass
+    if os.name == "nt":
+        try:
+            import imageio_ffmpeg
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            ffmpeg_dir = os.path.dirname(ffmpeg_exe)
+            target_ffmpeg = os.path.join(ffmpeg_dir, "ffmpeg.exe")
+            if not os.path.exists(target_ffmpeg):
+                shutil.copyfile(ffmpeg_exe, target_ffmpeg)
+            env["PATH"] = ffmpeg_dir + os.pathsep + env.get("PATH", "")
+        except OSError:
+            pass
+        except Exception:
+            pass
 
     with tempfile.TemporaryDirectory(prefix="chordlab-vox-") as work_dir:
         work = Path(work_dir)
@@ -432,20 +435,16 @@ def transcribe_audio_lyrics(
     stage("Removing intro/interlude hallucinations & aligning words…")
 
     def _is_script_clean(word_txt: str) -> bool:
-        # Strip unexpected scripts (e.g. Cyrillic/CJK/Arabic leakage on Indic songs)
+        # Strip unexpected scripts (e.g. Cyrillic/CJK/Arabic/Hangul leakage on Indic songs)
+        # while keeping legitimate bilingual English words inside Hindi/Tamil lyrics!
         if re.search(r"[\u0400-\u04ff\u0600-\u06ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", word_txt):
-            return False
-        if w_lang == "ta" and re.fullmatch(r"[A-Za-z.,!?'\"-]+", word_txt):
-            # Drop lone English hallucination words inside Tamil singing
-            return False
-        if w_lang == "hi" and re.fullmatch(r"[A-Za-z.,!?'\"-]+", word_txt):
-            # Drop lone English hallucination words inside Hindi singing
             return False
         return True
 
     synced: list[dict[str, Any]] = []
     plain_lines: list[str] = []
     last_norm = ""
+    repeat_run = 0
 
     for seg in raw_segments:
         seg_start = float(seg.start)
@@ -484,8 +483,13 @@ def transcribe_audio_lyrics(
             continue
         norm = txt.lower()
         if norm == last_norm:
-            continue
-        last_norm = norm
+            repeat_run += 1
+            # Allow legitimate repeated chorus lines (up to 2 consecutive), drop hallucination loops (3+)
+            if repeat_run >= 2:
+                continue
+        else:
+            last_norm = norm
+            repeat_run = 0
 
         entry: dict[str, Any] = {
             "time": line_start,

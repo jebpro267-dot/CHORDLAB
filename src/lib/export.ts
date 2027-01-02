@@ -19,12 +19,12 @@ export async function downloadSheetPdf(text: string, filename: string) {
   doc.setFontSize(10);
 
   for (const line of lines) {
-    if (y > pageHeight - margin) {
-      doc.addPage();
-      y = margin;
-    }
     const wrapped = doc.splitTextToSize(line || " ", 515) as string[];
     for (const w of wrapped) {
+      if (y > pageHeight - margin) {
+        doc.addPage();
+        y = margin;
+      }
       doc.text(w, margin, y);
       y += lineHeight;
     }

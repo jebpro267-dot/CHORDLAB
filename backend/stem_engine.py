@@ -259,7 +259,13 @@ def _decode_stereo_44k(audio_bytes: bytes, filename: str = "audio.mp3", target_s
     else:
         stereo = raw.T.astype(np.float32, copy=True)
 
+    from backend.core.config import MAX_SEPARATION_DURATION_SECONDS
+
     duration = float(stereo.shape[1] / target_sr)
+    if duration > MAX_SEPARATION_DURATION_SECONDS:
+        raise ValueError(
+            f"Audio track is too long for stem separation ({int(duration)}s > {MAX_SEPARATION_DURATION_SECONDS}s max)."
+        )
     return stereo, target_sr, duration
 
 
