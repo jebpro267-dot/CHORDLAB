@@ -54,19 +54,19 @@ python -m backend.train_lyrics_model --language all --epochs 85
 python -m backend.train_stem_model --epochs 10
 ```
 
-Latest held-out metrics saved locally in `backend/data/evaluation_metrics.json`:
+Latest leak-free held-out metrics (synthetic corpus, persisted SHA-256 track-level splits; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)):
 
-- **24-bin CQT+Bass CRNN Chord Models** (`crnn_24bin_cqt_bass`, 420 diverse multi-timbre tracks with inversions, percussion grooves, passing melody tones, multi-tap room reverb, soft compression, EQ tilt, ±32-cent tuning jitter, noise, gain jitter, SpecAugment-lite masking, and independent mod-12 augmentation on harmonic + bass bands):
-  - English: **96.23%** chord / **96.91%** root (`val_loss=0.1184`, up from 92.94% / 0.2467)
-  - Hindi: **86.20%** chord / **92.74%** root (`val_loss=0.5710`, up from 82.45% / 0.7105)
-  - Tamil: **80.31%** chord / **86.05%** root (`val_loss=0.8531`, vs 80.46% on older easier corpus)
-  - Master (Unified): **92.39%** chord / **95.26%** root (`val_loss=0.2545`, up from 89.73% / 0.3310)
+- **24-bin CQT+Bass CRNN + Multi-Head Attention ACR Models** (`crnn_attn_24bin_cqt_bass`, 420 multi-timbre tracks):
+  - English (28 held-out tracks): **96.93%** chord / **97.24%** root (`val_loss=0.1100`)
+  - Hindi (28 held-out tracks): **79.70%** chord / **88.38%** root (`val_loss=0.9003`; harder leak-free split — needs more diverse Hindi data)
+  - Tamil (28 held-out tracks): **86.85%** chord / **92.08%** root (`val_loss=0.4413`, up from 80.31%)
+  - Master Unified (84 held-out tracks): **91.58%** chord / **95.06%** root (`val_loss=0.3086`)
 - **Neural Transliteration (BiGRU Seq2Seq with Attention)**:
-  - Hindi → Hinglish (`3,080` schwa-deletion-aware pairs): **95.00%** exact-word accuracy (`val_loss=0.0473`)
-  - Tamil → Tanglish (`5,546` pairs from `src/lib/tanglish-lexicon.json`): **73.33%** exact-word accuracy (`val_loss=0.0560`)
-- **Multilingual Lyrics Generator LMs** (original 7-mood poetic corpora, small 259–361 word vocab per language):
-  - Generates stylized original `[Verse]` / `[Chorus]` / `[Bridge]` lines (`tr_acc 92.7–97.7%`, held-out random-transition `val_acc 6.25–11.0%`). For real sung lyrics from an actual track, use **Analyze lyrics** (`faster-whisper`).
-- **Stem Classifier CNN**: retrained on synthetic 9-instrument corpus; conditional stem separation in `backend/stem_model.py` uses calibrated acoustic/envelope presence gates rather than raw softmax probabilities to prevent phantom instruments.
+  - Hindi → Hinglish: **92.00%** exact-word / **1.86% CER** (`val_loss=0.0363`)
+  - Tamil → Tanglish: **84.67%** exact-word / **2.74% CER** (`val_loss=0.0437`, up from 73.33%)
+- **Multilingual Lyrics Generator LMs (`GRU + LayerNorm`, top-p nucleus sampling)**:
+  - English `val_acc=15.00%` (`ppl=232.75`), Hindi `val_acc=8.33%` (`ppl=215.18`), Tamil `val_acc=14.06%` (`ppl=181.43`). For real sung lyrics from recorded audio, use **Analyze lyrics** (`faster-whisper` with overlapping 240s chunks up to 15 min).
+- **BatchNorm Stem Classifier CNN (track-level split)**: **100.0%** synthetic held-out accuracy across 9 clean stem classes (30/30 each); real mixes use Demucs `htdemucs_6s` / `htdemucs_ft` plus calibrated acoustic/envelope presence gates.
 
 ## Local Development
 

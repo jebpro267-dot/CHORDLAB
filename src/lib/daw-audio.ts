@@ -299,7 +299,7 @@ export function playDawInstrumentSound(
               g.gain.cancelScheduledValues(ctx.currentTime);
               g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
               osc.stop(ctx.currentTime + 0.06);
-            } catch (_) {}
+            } catch { /* node already stopped */ }
           });
         });
       });
@@ -354,7 +354,7 @@ export function playDawInstrumentSound(
           carrierGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           carrier.stop(ctx.currentTime + 0.06);
           mod.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -417,7 +417,7 @@ export function playDawInstrumentSound(
           g1.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           osc1.stop(ctx.currentTime + 0.06);
           osc2.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -478,7 +478,7 @@ export function playDawInstrumentSound(
           envGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           osc1.stop(ctx.currentTime + 0.06);
           osc2.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -527,7 +527,7 @@ export function playDawInstrumentSound(
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           sub.stop(ctx.currentTime + 0.06);
           harmonics.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -575,7 +575,7 @@ export function playDawInstrumentSound(
             g.gain.cancelScheduledValues(ctx.currentTime);
             g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.08);
             osc.stop(ctx.currentTime + 0.1);
-          } catch (_) {}
+          } catch { /* node already stopped */ }
         });
       });
 
@@ -623,7 +623,7 @@ export function playDawInstrumentSound(
             g.gain.cancelScheduledValues(ctx.currentTime);
             g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.03);
             osc.stop(ctx.currentTime + 0.04);
-          } catch (_) {}
+          } catch { /* node already stopped */ }
         });
       });
 
@@ -680,7 +680,7 @@ export function playDawInstrumentSound(
           oscGain.gain.cancelScheduledValues(ctx.currentTime);
           oscGain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           osc.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -722,7 +722,7 @@ export function playDawInstrumentSound(
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           osc1.stop(ctx.currentTime + 0.06);
           osc2.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }
@@ -746,7 +746,7 @@ export function playDawInstrumentSound(
         stopCallbacks.push(() => {
           try {
             osc.stop(ctx.currentTime + 0.05);
-          } catch (_) {}
+          } catch { /* node already stopped */ }
         });
       });
 
@@ -796,7 +796,7 @@ export function playDawInstrumentSound(
           gain.gain.cancelScheduledValues(ctx.currentTime);
           gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
           osc.stop(ctx.currentTime + 0.06);
-        } catch (_) {}
+        } catch { /* node already stopped */ }
       });
       break;
     }

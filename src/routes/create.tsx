@@ -57,7 +57,6 @@ import {
   playDawInstrumentSound,
   playDawDrumSound,
   noteToFrequency,
-  midiToNote,
 } from "@/lib/daw-audio";
 import { analyzeAudioBuffer } from "@/lib/audio-analysis";
 import { getMicrophoneStream } from "@/lib/microphone";
@@ -661,13 +660,17 @@ export function CreateMusicPage() {
     activeSourcesRef.current.forEach((src) => {
       try {
         src.stop();
-      } catch (_) {}
+      } catch {
+        /* source already stopped */
+      }
     });
     activeSourcesRef.current = [];
     activeStopCallbacksRef.current.forEach((stop) => {
       try {
         stop();
-      } catch (_) {}
+      } catch {
+        /* callback already cleaned up */
+      }
     });
     activeStopCallbacksRef.current = [];
     if (playheadAnimRef.current) {

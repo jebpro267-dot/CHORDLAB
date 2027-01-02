@@ -46,7 +46,12 @@ self.addEventListener("fetch", (event) => {
             }
             return res;
           })
-          .catch(() => caches.match("/"));
+          .catch(() =>
+            caches.match("/").then(
+              (fallback) =>
+                fallback || new Response("Offline — please reconnect.", { status: 503, headers: { "Content-Type": "text/plain" } }),
+            ),
+          );
       }),
     );
   }

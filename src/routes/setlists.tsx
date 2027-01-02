@@ -60,7 +60,7 @@ function SetlistsPage() {
     const sl = listSetlists();
     setSetlists(sl);
     setSongs(listSongs());
-    if (sl.length && !selectedId) setSelectedId(sl[0]!.id);
+    if (sl.length) setSelectedId((cur) => cur ?? sl[0]!.id);
   }, []);
 
   const songMap = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs]);

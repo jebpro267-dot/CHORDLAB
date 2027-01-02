@@ -191,9 +191,6 @@ export const KEY_PROFILES: Record<"english" | "hindi" | "tamil", { major: number
   },
 };
 
-const MAJOR_PROFILE = KEY_PROFILES.english.major;
-const MINOR_PROFILE = KEY_PROFILES.english.minor;
-
 /* ------------------------------------------------------------------ */
 /* Front end: log-frequency (CQT-style) spectrogram                     */
 /* ------------------------------------------------------------------ */

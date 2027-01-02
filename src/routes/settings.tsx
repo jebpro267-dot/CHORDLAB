@@ -5,50 +5,21 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import {
-
   Activity,
-
-  Check,
-
   Cpu,
-
   Download,
-
   Globe,
-
   HardDrive,
-
   Info,
-
-  Layers,
-
   LogOut,
-
-  Music,
-
-  Radio,
-
-  RotateCcw,
-
   Save,
-
   Server,
-
   Settings as SettingsIcon,
-
-  Shield,
   ShieldCheck,
-
   Trash2,
-
   Upload,
-
   User,
-
   Volume2,
-
-  Wifi,
-
 } from "lucide-react";
 
 
@@ -464,7 +435,7 @@ export function SettingsPage() {
 
         toast.success("Local audio cache cleared successfully!");
 
-      } catch (err) {
+      } catch {
 
         toast.error("Failed to clear audio cache");
 

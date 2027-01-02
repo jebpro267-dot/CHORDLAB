@@ -259,7 +259,7 @@ function parseFileTitleAndArtist(raw: string): { title: string; artist: string }
 
   name = name.replace(/--?\s*(slowed|reverb|reverbed|remix|official|video|audio|lyrics|256k|320k|8d).*$/i, "");
 
-  name = name.replace(/\s*[\(\[](official|video|audio|lyrics|remix|hd|4k|hq|visualizer)[^\)\]]*[\)\]]/gi, "");
+  name = name.replace(/\s*[([](official|video|audio|lyrics|remix|hd|4k|hq|visualizer)[^)\]]*[)\]]/gi, "");
 
   name = name.trim();
 

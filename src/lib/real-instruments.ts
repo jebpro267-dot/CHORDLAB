@@ -116,7 +116,7 @@ export async function preloadSoundfont(
           const arrayBuf = base64ToArrayBuffer(b64Data);
           const audioBuf = await ctx.decodeAudioData(arrayBuf);
           instrumentBuffers.set(noteKey, audioBuf);
-        } catch (_) {
+        } catch {
           // ignore individual note decode error
         }
       });
@@ -161,8 +161,7 @@ export function getStudioDrumBuffer(ctx: AudioContext, type: DawDrumType): Audio
 
       for (let i = 0; i < len; i++) {
         const t = i / sampleRate;
-        // Pitch drop from 180Hz down to 42Hz
-        const freq = 42 + 138 * Math.exp(-t * 28);
+        // Pitch drop from 180Hz down to 42Hz (analytic phase integral)
         const phase = 2 * Math.PI * (42 * t + (138 / 28) * (1 - Math.exp(-t * 28)));
         // Sub-body sine with tape saturation
         const sub = Math.sin(phase) * Math.exp(-t * 7.5);
@@ -435,7 +434,7 @@ export function playRealSampledNote(
         gainNode.gain.cancelScheduledValues(now);
         gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
         source.stop(now + 0.09);
-      } catch (_) {}
+      } catch { /* node already stopped */ }
     },
   };
 }
