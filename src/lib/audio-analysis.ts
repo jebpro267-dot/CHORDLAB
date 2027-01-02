@@ -21,10 +21,20 @@ export interface ChordEvent {
 
 export type ACRLanguage = "auto" | "english" | "hindi" | "tamil";
 
+export interface SongSection {
+  start: number;
+  end: number;
+  label: string;
+}
+
 export interface AnalysisResult {
   duration: number;
   bpm: number;
   beats: number[];
+  /** optional downbeat timestamps (beat 1 of each bar) */
+  downbeats?: number[];
+  /** optional structural song sections */
+  sections?: SongSection[];
   key: string;
   keyPc: number;
   mode: "major" | "minor";
@@ -116,10 +126,12 @@ const QUALITIES: { suffix: string; intervals: number[]; weight: number }[] = [
 
 interface Template {
   label: string;
+  suffix: string;
   vec: Float32Array;
   weight: number;
   rootPc: number;
   intervals: number[];
+  pcMask: number;
 }
 
 /**
@@ -142,12 +154,16 @@ function buildTemplates(): Template[] {
       for (const v of vec) norm += v * v;
       norm = Math.sqrt(norm) || 1;
       for (let i = 0; i < 12; i++) vec[i] = vec[i]! / norm;
+      let pcMask = 0;
+      for (const iv of q.intervals) pcMask |= 1 << ((root + iv) % 12);
       out.push({
         label: pcToNote(root) + q.suffix,
+        suffix: q.suffix,
         vec,
         weight: q.weight,
         rootPc: root,
         intervals: q.intervals,
+        pcMask,
       });
     }
   }
@@ -728,16 +744,23 @@ function keyFromChords(
   const norm = Array.from(hist, (v) => v / (total || 1));
 
   const profile = KEY_PROFILES[language] ?? KEY_PROFILES.english;
+  const pearson = (prof: number[], shift: number) => {
+    let sx = 0, sy = 0;
+    for (let i = 0; i < 12; i++) { sx += norm[(i + shift) % 12]!; sy += prof[i]!; }
+    const mx = sx / 12, my = sy / 12;
+    let num = 0, dx = 0, dy = 0;
+    for (let i = 0; i < 12; i++) {
+      const a = norm[(i + shift) % 12]! - mx;
+      const b = prof[i]! - my;
+      num += a * b; dx += a * a; dy += b * b;
+    }
+    return num / (Math.sqrt(dx * dy) || 1);
+  };
   let best = { pc: 0, mode: "major" as "major" | "minor", score: -Infinity };
   for (let shift = 0; shift < 12; shift++) {
-    let maj = 0;
-    let min = 0;
-    for (let i = 0; i < 12; i++) {
-      maj += norm[(i + shift) % 12]! * profile.major[i]!;
-      min += norm[(i + shift) % 12]! * profile.minor[i]!;
-    }
-    // a minor tonic is only credible if minor chords actually occur on it
-    min += modeVote[shift]! * 0.02;
+    const maj = pearson(profile.major, shift);
+    let min = pearson(profile.minor, shift);
+    min += (modeVote[shift]! / (total || 1)) * 0.12;
     if (maj > best.score) best = { pc: shift, mode: "major", score: maj };
     if (min > best.score) best = { pc: shift, mode: "minor", score: min };
   }
@@ -928,10 +951,9 @@ function templateScores(
 
     // Penalise strong pitches the chord does not contain, so a subset chord
     // (Am) cannot win over the chord that actually explains the audio (C).
-    const inChord = new Set(t.intervals.map((iv) => (t.rootPc + iv) % 12));
     let extra = 0;
     for (let j = 0; j < 12; j++) {
-      if (inChord.has(j)) continue;
+      if ((t.pcMask & (1 << j)) !== 0) continue;
       const rel = vec[j]! / peak;
       if (rel > 0.45) extra += rel - 0.45;
     }
@@ -995,16 +1017,15 @@ function buildTransitionMatrix(
       let harmonic = 0.035 * fifthsDistance(from.rootPc, to.rootPc);
 
       if (language === "hindi") {
-        // Stepwise whole-step and fourth descents common in Bollywood & Hindustani progressions
         if (diffSemitones === 2 || diffSemitones === 10) harmonic *= 0.65;
-        if (from.label.includes("m") && (diffSemitones === 10 || diffSemitones === 8)) harmonic *= 0.6;
+        const isMinorFrom = from.suffix.startsWith("m") && !from.suffix.startsWith("maj");
+        if (isMinorFrom && (diffSemitones === 10 || diffSemitones === 8)) harmonic *= 0.6;
       } else if (language === "tamil") {
-        // Chromatic mediants (minor third = 3 or 9; major third = 4 or 8) e.g., C <-> Eb, C <-> Ab (Rahman / Ilaiyaraaja)
         if (diffSemitones === 3 || diffSemitones === 9 || diffSemitones === 4 || diffSemitones === 8) {
           harmonic *= 0.55;
         }
         if (diffSemitones === 2 || diffSemitones === 10) harmonic *= 0.7;
-        if (from.label.includes("sus") && to.rootPc === from.rootPc) harmonic *= 0.45;
+        if (from.suffix.startsWith("sus") && to.rootPc === from.rootPc) harmonic *= 0.45;
       }
 
       // Changing quality on the same root (C -> Cm) is rarer than moving root.
@@ -1271,6 +1292,7 @@ export async function analyzeAudioBuffer(
   const rawBeatChroma: Float32Array[] = [];
   const rawBeatBass: Float32Array[] = [];
   const beatEnergy: number[] = [];
+  const beatRms: number[] = [];
   const beatStrength: number[] = [];
   for (let i = 0; i < beats.length; i++) {
     const start = beats[i]!;
@@ -1278,22 +1300,28 @@ export async function analyzeAudioBuffer(
     const span = Math.max(0.05, end - start);
     const f0 = Math.floor((start + span * 0.1) / frameTime);
     const f1 = Math.ceil((end + span * 0.1) / frameTime);
-    // Median over the beat is far more robust than the mean to attacks,
-    // melody notes and percussion leakage.
     const vec = medianChroma(chroma, f0, f1);
     rawBeatChroma.push(vec);
     rawBeatBass.push(medianChroma(bassChroma, f0, f1));
     let energy = 0;
     for (const v of averageChroma(chroma, f0, f1)) energy += v;
     beatEnergy.push(energy);
+    const s0 = Math.max(0, Math.floor(start * sampleRate));
+    const s1 = Math.min(signal.length, Math.max(s0 + 1, Math.floor(end * sampleRate)));
+    let sqSum = 0;
+    for (let sIdx = s0; sIdx < s1; sIdx++) {
+      const sample = signal[sIdx]!;
+      sqSum += sample * sample;
+    }
+    beatRms.push(Math.sqrt(sqSum / Math.max(1, s1 - s0)));
     beatStrength.push(nov[Math.min(nov.length - 1, Math.round(start / novTime))] ?? 0);
   }
+  const peakRms = beatRms.reduce((a, b) => Math.max(a, b), 0) || 1e-6;
 
   report(80, "Matching repeated sections");
   await tick();
-  // Structure-aware (recurrence-plot) smoothing, then a mild local blur.
-  const beatChroma = rawBeatChroma;
-  const beatBass = rawBeatBass;
+  const beatChroma = temporalSmooth(recurrenceSmooth(rawBeatChroma, 4, 8), 0.25);
+  const beatBass = temporalSmooth(rawBeatBass, 0.2);
 
   report(84, "Recognising chords");
   await tick();
@@ -1326,7 +1354,8 @@ export async function analyzeAudioBuffer(
   const beatScores: number[] = [];
   for (let i = 0; i < path.length; i++) {
     const idx = path[i]!;
-    const silent = beatEnergy[i]! < 0.35;
+    const rms = beatRms[i] ?? 0;
+    const silent = rms < 0.004 || rms / peakRms < 0.025 || beatEnergy[i]! < 0.25;
     smoothed.push(silent ? "N" : TEMPLATES[idx]!.label);
     beatScores.push(emissions[i]![idx]!);
   }
@@ -1346,11 +1375,17 @@ export async function analyzeAudioBuffer(
   }
   chords = absorbShort(chords, beatLen * 0.9);
 
+  const downbeats: number[] = [];
+  for (let i = metre.offset; i < beats.length; i += metre.beatsPerBar) {
+    downbeats.push(beats[i]!);
+  }
+
   report(100, "Done");
   return {
     duration,
     bpm,
     beats,
+    downbeats,
     key: pcToNote(key.pc) + (key.mode === "minor" ? "m" : ""),
     keyPc: key.pc,
     mode: key.mode,

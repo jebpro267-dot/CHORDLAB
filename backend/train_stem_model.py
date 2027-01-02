@@ -123,37 +123,54 @@ def train_stem_classifier(data_dir: Path, epochs: int = 15, seed: int = 42) -> N
         counts = generate_stem_datasets(stems_dir, num_stems_each=20)
         print("Generated stem datasets:", counts)
 
-    all_windows = []
-    all_labels = []
+    from backend.benchmarks.splits import build_or_load_split
 
-    print("Extracting acoustic features from stem datasets...")
+    all_tracks: list[tuple[str, Path, int]] = []
+    print("Scanning stem datasets for leak-free track-level split...")
     for class_id, stem_name in enumerate(STEM_NAMES):
         class_dir = stems_dir / stem_name
         files = sorted(class_dir.glob("*.wav"))
-        print(f"  Processing stem '{stem_name}' ({len(files)} tracks)...")
+        print(f"  Found {len(files)} track(s) for stem '{stem_name}'")
         for f in files:
-            windows = extract_mel_windows(f)
-            if len(windows):
-                all_windows.append(windows)
-                all_labels.append(np.full((len(windows),), class_id, dtype=np.int32))
+            all_tracks.append((f"{stem_name}/{f.name}", f, class_id))
 
-    if not all_windows:
+    if not all_tracks:
         raise RuntimeError("No stem training data could be extracted")
 
-    X = np.concatenate(all_windows, axis=0)
-    y = np.concatenate(all_labels, axis=0)
+    split = build_or_load_split(
+        "stems_v1",
+        [tid for tid, _, _ in all_tracks],
+        test_ratio=0.2,
+        seed=seed,
+    )
+    val_set = set(split["test"])
 
-    # Shuffle
-    indices = np.arange(len(X))
-    np.random.shuffle(indices)
-    X = X[indices]
-    y = y[indices]
+    X_train_list, y_train_list = [], []
+    X_val_list, y_val_list = [], []
+    for tid, path, class_id in all_tracks:
+        windows = extract_mel_windows(path)
+        if not len(windows):
+            continue
+        labels_arr = np.full((len(windows),), class_id, dtype=np.int32)
+        if tid in val_set:
+            X_val_list.append(windows)
+            y_val_list.append(labels_arr)
+        else:
+            X_train_list.append(windows)
+            y_train_list.append(labels_arr)
 
-    val_split = int(0.2 * len(X))
-    X_val, y_val = X[:val_split], y[:val_split]
-    X_train, y_train = X[val_split:], y[val_split:]
+    if not X_train_list or not X_val_list:
+        raise RuntimeError("Insufficient tracks to form non-empty train and validation splits")
 
-    print(f"Stem training data: {len(X_train)} samples, validation: {len(X_val)} samples.")
+    X_train = np.concatenate(X_train_list, axis=0)
+    y_train = np.concatenate(y_train_list, axis=0)
+    X_val = np.concatenate(X_val_list, axis=0)
+    y_val = np.concatenate(y_val_list, axis=0)
+
+    train_idx = np.random.permutation(len(X_train))
+    X_train, y_train = X_train[train_idx], y_train[train_idx]
+
+    print(f"Stem training data (track-level split): {len(X_train)} train windows, {len(X_val)} val windows.")
 
     model = build_stem_classifier(len(STEM_NAMES))
     callbacks = [

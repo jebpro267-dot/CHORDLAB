@@ -1,8 +1,10 @@
-import { forwardRef } from "react";
+import { forwardRef, type ReactNode } from "react";
 import { Music } from "lucide-react";
 
 import { transposeChord } from "@/lib/chords";
-import type { Sheet } from "@/lib/sheet";
+import { formatOrdinalFret, type Sheet, type SheetChord } from "@/lib/sheet";
+
+const INDIC_RE = /[\u0900-\u0D7F]/;
 
 interface Props {
   sheet: Sheet;
@@ -19,13 +21,10 @@ interface Props {
 }
 
 /**
- * Renders an Ultimate-Guitar style monospace chord sheet with section headers,
- * transposed chord positions aligned strictly above lyrics, and synchronized playback highlights.
- * Adjusts chord shapes relative to capo fret (capo transposition).
- *
- * @param props - Chord sheet view properties including sheet model, metadata, transposition, and zoom.
- * @param ref - React ref forwarded to the outer container element for printing/exporting.
- * @returns React JSX element rendering the formatted sheet.
+ * Renders chord sheets using:
+ * - Monospace pre-formatted rows for pure Latin/ASCII lyrics
+ * - Word-anchored CSS flex/grid token columns for Indic scripts (Tamil/Devanagari)
+ *   so chords stay pinned strictly above their target syllable/word.
  */
 export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSheetView(
   {
@@ -53,8 +52,8 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
         <h2 className="text-lg font-semibold leading-tight">{title || "Untitled"}</h2>
         {artist && <p className="text-sm text-muted-foreground">{artist}</p>}
         <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-          Key {keyLabel}
-          {capo ? ` (Play ${playKey} shapes with Capo fret ${capo})` : " · Capo: none"}
+          Key {soundingKey}
+          {capo ? ` (Play ${playKey} shapes · Capo ${formatOrdinalFret(capo)} fret)` : " · Capo: none"}
           {transpose ? ` · Transposed ${transpose > 0 ? "+" : ""}${transpose}` : ""}
           {` · ${Math.round(bpm)} BPM`}
         </p>
@@ -99,6 +98,21 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
                       })}
                     </div>
                   </div>
+                ) : INDIC_RE.test(line.lyric) ? (
+                  <div key={li} className="mb-2.5">
+                    {renderIndicAnchoredLine(
+                      line.lyric,
+                      line.chords,
+                      effectiveTranspose,
+                      useFlats,
+                      activeChordTime,
+                    )}
+                    {showRoman && line.roman && (
+                      <div className="mt-0.5 font-mono text-[0.9em] text-muted-foreground select-text">
+                        {line.roman}
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div key={li} className="mb-1.5 font-mono tracking-normal">
                     {line.chords.length > 0 && (
@@ -128,21 +142,92 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
 });
 
 /**
- * Formats and spaces chord tokens along a single text line to align with underlying lyrics.
- *
- * @param chords - Array of timestamped and positioned chord entries.
- * @param transpose - Number of semitones to transpose.
- * @param useFlats - Whether to format accidentals with flats rather than sharps.
- * @param activeTime - Current playback timestamp in seconds for highlighting active chord.
- * @returns Array of React nodes containing spaced and styled chord token spans.
+ * Word-anchored flex/grid layout for Tamil/Devanagari/Indic scripts so chords
+ * never drift horizontally due to variable glyph widths or combining vowel signs.
  */
+function renderIndicAnchoredLine(
+  lyric: string,
+  chords: SheetChord[],
+  transpose: number,
+  useFlats: boolean,
+  activeTime?: number | null,
+): ReactNode {
+  const words: { word: string; start: number; end: number }[] = [];
+  const re = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(lyric)) !== null) {
+    words.push({ word: match[0], start: match.index, end: match.index + match[0].length });
+  }
+  if (words.length === 0) {
+    return (
+      <div className="flex flex-wrap gap-2 font-mono">
+        {chords.map((c, i) => (
+          <span key={i} className="chord-token font-bold">
+            {transposeChord(c.label, transpose, useFlats)}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  const chordsPerWord: SheetChord[][] = words.map(() => []);
+  for (const c of chords) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let wi = 0; wi < words.length; wi++) {
+      const w = words[wi]!;
+      const dist = c.pos >= w.start && c.pos <= w.end ? 0 : Math.abs(w.start - c.pos);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = wi;
+      }
+    }
+    chordsPerWord[bestIdx]!.push(c);
+  }
+
+  return (
+    <div className="flex flex-wrap items-end gap-x-2 gap-y-1.5 font-sans">
+      {words.map((w, wi) => {
+        const wChords = chordsPerWord[wi] ?? [];
+        return (
+          <span key={wi} className="inline-grid grid-rows-[minmax(1.15em,auto)_auto] items-end">
+            <span className="flex flex-wrap gap-1 font-mono text-[0.88em] leading-none">
+              {wChords.length > 0 ? (
+                wChords.map((c, ci) => {
+                  const label = transposeChord(c.label, transpose, useFlats);
+                  const active = activeTime != null && Math.abs(activeTime - c.time) < 0.001;
+                  return (
+                    <span
+                      key={ci}
+                      className={
+                        active
+                          ? "chord-token rounded-xs bg-primary/30 px-0.5 ring-1 ring-primary/80 text-primary-foreground font-bold"
+                          : "chord-token font-bold"
+                      }
+                    >
+                      {label}
+                    </span>
+                  );
+                })
+              ) : (
+                <span aria-hidden="true">&nbsp;</span>
+              )}
+            </span>
+            <span className="text-sheet-foreground leading-snug select-text">{w.word}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 function renderChordLine(
-  chords: Props["sheet"]["sections"][number]["lines"][number]["chords"],
+  chords: SheetChord[],
   transpose: number,
   useFlats: boolean,
   activeTime?: number | null,
 ) {
-  const out: React.ReactNode[] = [];
+  const out: ReactNode[] = [];
   let col = 0;
   chords.forEach((c, i) => {
     if (c.pos > col) {
@@ -164,7 +249,6 @@ function renderChordLine(
       </span>,
     );
     col += label.length;
-    // If next chord is placed at or before the end of this label, guarantee at least 1 separator space
     if (chords[i + 1] && chords[i + 1]!.pos <= col) {
       out.push(" ");
       col += 1;

@@ -375,10 +375,28 @@ export function toAnalysisResult(
   const language: "english" | "hindi" | "tamil" | undefined =
     langRaw === "english" || langRaw === "hindi" || langRaw === "tamil" ? langRaw : undefined;
 
+  const rawSections = Array.isArray(chordsPayload["sections"])
+    ? chordsPayload["sections"]
+    : Array.isArray(beatsPayload["sections"])
+      ? beatsPayload["sections"]
+      : [];
+  const sections = rawSections
+    .map((s) => {
+      if (!s || typeof s !== "object") return null;
+      const o = s as Json;
+      const start = num(o["start"]);
+      const end = num(o["end"]);
+      const label = typeof o["label"] === "string" ? o["label"] : "Section";
+      return start !== null && end !== null && end > start ? { start, end, label } : null;
+    })
+    .filter((s): s is { start: number; end: number; label: string } => s !== null);
+
   return {
     duration: total,
     bpm,
     beats: grid,
+    ...(downbeats.length ? { downbeats } : {}),
+    ...(sections.length ? { sections } : {}),
     key: resolvedKeyName,
     keyPc: resolvedKeyPc,
     mode: resolvedMode,

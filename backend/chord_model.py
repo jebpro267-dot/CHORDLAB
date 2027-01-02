@@ -45,6 +45,8 @@ QUALITY_INTERVALS: dict[str, tuple[int, ...]] = {
 def get_model_paths(language: str = "auto") -> tuple[Path, Path]:
     """Resolve the model and label paths for the specified language or fallback to default."""
     lang = (language or "auto").lower().strip()
+    if lang == "master":
+        return MODEL_PATH, LABELS_PATH
     if lang in ("english", "en"):
         p = ROOT / "backend/data/chord_model_english.keras"
         if p.is_file():
@@ -536,7 +538,9 @@ def analyze_audio(
     stacked_24, chroma, bass_chroma, tuning = extract_stacked_features(samples, sr, hop_length=HOP_LENGTH)
 
     target_lang = (language or "auto").lower().strip()
-    if target_lang == "auto":
+    if target_lang == "master":
+        resolved_lang = "master"
+    elif target_lang == "auto":
         resolved_lang = _detect_audio_language(chroma)
     elif target_lang in ("hindi", "hi"):
         resolved_lang = "hindi"
@@ -631,13 +635,31 @@ def analyze_audio(
         scores = [float(fused_probs[index, label_id])]
     append_event(current, start_idx, len(predictions) - 1, scores)
 
-    smoothed_events = _merge_short_chords(events, min_dur=MIN_CHORD_DURATION)
+    # BPM-adaptive minimum chord duration so fast songs keep half-bar passing chords
+    adaptive_min_dur = MIN_CHORD_DURATION
+    try:
+        import librosa
+        onset_env = librosa.onset.onset_strength(y=samples, sr=sr, hop_length=HOP_LENGTH)
+        est_tempo, _ = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP_LENGTH)
+        t_val = float(est_tempo[0] if isinstance(est_tempo, (list, np.ndarray)) else est_tempo)
+        if t_val > 0:
+            while t_val < 68.0:
+                t_val *= 2.0
+            while t_val > 172.0:
+                t_val *= 0.5
+            # Roughly 0.9 of one beat, clamped to [0.38s, 0.85s]
+            adaptive_min_dur = max(0.38, min(0.85, (60.0 / t_val) * 0.9))
+    except Exception:
+        adaptive_min_dur = MIN_CHORD_DURATION
+
+    smoothed_events = _merge_short_chords(events, min_dur=adaptive_min_dur)
     out: dict[str, Any] = {
         "duration": duration,
         "chords": smoothed_events,
         "language": resolved_lang,
         "tuningOffset": round(float(tuning), 3),
         "modelArch": model_arch,
+        "minChordDuration": round(float(adaptive_min_dur), 3),
     }
     if return_features:
         out["features"] = {

@@ -1107,8 +1107,10 @@ async def chord_model(
         "beats": {
             "bpm": metrics["bpm"],
             "beats": metrics["beats"],
+            "downbeats": metrics.get("downbeats", []),
             "timeSignature": metrics["timeSignature"],
         },
+        "sections": metrics.get("sections", []),
         "key": {
             "key": metrics.get("key", "C"),
             "keyPc": metrics.get("keyPc", 0),
@@ -1749,12 +1751,28 @@ def _estimate_key_and_beats(
             continue
         r_pc = PITCH_NAMES.index(r_name)
         q = m.group(2).lower()
-        is_min = "m" in q and "maj" not in q
-        third = (r_pc + 3 if is_min else r_pc + 4) % 12
-        fifth = (r_pc + 7) % 12
-        chord_hist[r_pc] += dur * 1.8
-        chord_hist[third] += dur * 1.0
-        chord_hist[fifth] += dur * 1.1
+        is_dim = "dim" in q or "m7b5" in q
+        is_aug = "aug" in q
+        is_sus2 = "sus2" in q
+        is_sus4 = "sus4" in q or q == "sus"
+        is_min = (not is_dim and not is_aug and not is_sus2 and not is_sus4) and (
+            q.startswith("m") and not q.startswith("maj")
+        )
+        if is_dim:
+            tones = [r_pc, (r_pc + 3) % 12, (r_pc + 6) % 12]
+        elif is_aug:
+            tones = [r_pc, (r_pc + 4) % 12, (r_pc + 8) % 12]
+        elif is_sus2:
+            tones = [r_pc, (r_pc + 2) % 12, (r_pc + 7) % 12]
+        elif is_sus4:
+            tones = [r_pc, (r_pc + 5) % 12, (r_pc + 7) % 12]
+        elif is_min:
+            tones = [r_pc, (r_pc + 3) % 12, (r_pc + 7) % 12]
+        else:
+            tones = [r_pc, (r_pc + 4) % 12, (r_pc + 7) % 12]
+        chord_hist[tones[0]] += dur * 1.8
+        chord_hist[tones[1]] += dur * 1.0
+        chord_hist[tones[2]] += dur * 1.1
         total_c_dur += dur
         # Resolution bonus: songs strongly favor starting/ending on the tonic chord
         edge_w = 0.0
@@ -1762,7 +1780,8 @@ def _estimate_key_and_beats(
             edge_w = 0.08
         elif idx == 1 or idx == len(valid_chords) - 2:
             edge_w = 0.03
-        tonic_bonus[r_pc + (12 if is_min else 0)] += edge_w + 0.04 * (dur / max(1.0, real_dur))
+        if not is_dim and not is_aug:
+            tonic_bonus[r_pc + (12 if is_min else 0)] += edge_w + 0.04 * (dur / max(1.0, real_dur))
 
     # Blend harmonic CQT chroma + bass chroma + chord histogram
     parts = []
@@ -1797,7 +1816,14 @@ def _estimate_key_and_beats(
                 best_key = PITCH_NAMES[shift] + "m"
                 best_mode = "minor"
 
-    # 3. Align beatChords cleanly
+    # 3. Meter (3/4, 4/4, 6/8), downbeat phase tracking & structural sections
+    from backend.analysis.structure import detect_meter_and_downbeats, segment_sections
+
+    time_sig, downbeats, _phase = detect_meter_and_downbeats(beats, chords, samples=y, sr=sr, hop_length=1024)
+    chroma_full = features.get("chroma") if features is not None else None
+    sections = segment_sections(chroma_full, real_dur, hop_length=1024, sr=sr)
+
+    # 4. Align beatChords cleanly
     beat_chords = []
     for b in beats:
         hit = "N"
@@ -1810,10 +1836,12 @@ def _estimate_key_and_beats(
     return {
         "bpm": bpm,
         "beats": beats,
+        "downbeats": downbeats,
+        "sections": sections,
         "key": best_key,
         "keyPc": best_pc,
         "mode": best_mode,
-        "timeSignature": 4,
+        "timeSignature": time_sig,
         "beatChords": beat_chords,
     }
 
@@ -2045,6 +2073,8 @@ async def analyze_link_endpoint(
         metrics = {
             "bpm": cached_an["beats"]["bpm"],
             "beats": cached_an["beats"]["beats"],
+            "downbeats": cached_an["beats"].get("downbeats", []),
+            "sections": cached_an.get("sections", []),
             "timeSignature": cached_an["beats"]["timeSignature"],
             "key": cached_an["key"]["key"],
             "keyPc": cached_an["key"]["keyPc"],
@@ -2075,7 +2105,13 @@ async def analyze_link_endpoint(
         metrics = await run_in_threadpool(_estimate_key_and_beats, audio_bytes, chords, duration, precomputed)
         save_cached_analysis(audio_hash, data.language, {
             "ok": True,
-            "beats": {"bpm": metrics["bpm"], "beats": metrics["beats"], "timeSignature": metrics["timeSignature"]},
+            "beats": {
+                "bpm": metrics["bpm"],
+                "beats": metrics["beats"],
+                "downbeats": metrics.get("downbeats", []),
+                "timeSignature": metrics["timeSignature"],
+            },
+            "sections": metrics.get("sections", []),
             "key": {"key": metrics["key"], "keyPc": metrics["keyPc"], "mode": metrics["mode"]},
             "chords": {"results": chords, "language": lang_used},
             "beatChords": metrics["beatChords"],
@@ -2130,6 +2166,8 @@ async def analyze_link_endpoint(
             "duration": duration,
             "bpm": metrics["bpm"],
             "beats": metrics["beats"],
+            "downbeats": metrics.get("downbeats", []),
+            "sections": metrics.get("sections", []),
             "key": metrics["key"],
             "keyPc": metrics["keyPc"],
             "mode": metrics["mode"],

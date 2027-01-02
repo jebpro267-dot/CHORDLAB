@@ -16,6 +16,8 @@ import {
 
   Pause,
 
+  Pencil,
+
   Play,
 
   Plus,
@@ -43,6 +45,7 @@ import { ChordSheetView } from "@/components/ChordSheetView";
 import { InstrumentPicker } from "@/components/InstrumentPicker";
 
 import { StudioPanel } from "@/components/StudioPanel";
+import { SongEditor } from "@/features/editor/SongEditor";
 
 import { getAudio, deleteAudio } from "@/lib/audio-store";
 import { STEMS } from "@/lib/studio";
@@ -133,6 +136,7 @@ function SongPage() {
   const [playing, setPlaying] = useState(false);
 
   const [time, setTime] = useState(0);
+  const [editing, setEditing] = useState(false);
 
   const sheetRef = useRef<HTMLDivElement>(null);
 
@@ -366,7 +370,16 @@ function SongPage() {
 
         </Button>
 
-        <Button
+        <div className="flex items-center gap-1">
+          <Button
+            variant={editing ? "default" : "secondary"}
+            size="sm"
+            onClick={() => setEditing((v) => !v)}
+            className="gap-1.5"
+          >
+            <Pencil className="size-3.5" /> {editing ? "Done Editing" : "Edit Sheet"}
+          </Button>
+          <Button
 
           variant="ghost"
 
@@ -382,6 +395,7 @@ function SongPage() {
             }
             try {
               localStorage.removeItem(`chordlab.stems.meta.${song.id}`);
+              localStorage.removeItem(`chordlab.revisions.v1.${song.id}`);
             } catch {
               /* ignore */
             }
@@ -397,6 +411,7 @@ function SongPage() {
           <Trash2 className="size-4" />
 
         </Button>
+        </div>
 
       </div>
 
@@ -602,6 +617,22 @@ function SongPage() {
       )}
 
 
+
+      {editing && (
+        <SongEditor
+          song={song}
+          currentTime={time}
+          onSeek={(sec) => {
+            setTime(sec);
+            if (audioRef.current) audioRef.current.currentTime = sec;
+          }}
+          onSave={(updated) => {
+            setSong(updated);
+            saveSong(updated);
+          }}
+          onClose={() => setEditing(false)}
+        />
+      )}
 
       <StudioPanel
         song={song}

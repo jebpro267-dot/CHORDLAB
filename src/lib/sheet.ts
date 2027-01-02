@@ -50,15 +50,33 @@ export interface SyncedLyricLine {
 const SECTION_WORDS =
   "intro|verse|pre[- ]?chorus|chorus|hook|bridge|refrain|interlude|solo|outro|coda|charanam|pallavi|anupallavi|mukhda|antara";
 
-const BRACKET_SECTION_RE = /^\s*[[(]\s*([^\]\n)]{1,40})\s*[\])]\s*:?\s*$/;
+const BRACKET_SECTION_RE = /^\s*\[\s*([^\]\n]{1,40})\s*\]\s*:?\s*$/;
+const PAREN_SECTION_RE = new RegExp(`^\\s*\\(\\s*(${SECTION_WORDS})\\s*\\d{0,2}\\s*\\)\\s*:?\\s*$`, "i");
 const BARE_SECTION_RE = new RegExp(`^\\s*(${SECTION_WORDS})\\s*\\d{0,2}\\s*:?\\s*$`, "i");
 
 function sectionNameOf(line: string): string | null {
   const bracket = BRACKET_SECTION_RE.exec(line);
   if (bracket) return titleCase(bracket[1]!.trim());
+  const paren = PAREN_SECTION_RE.exec(line);
+  if (paren) return titleCase(paren[1]!.trim());
   const bare = BARE_SECTION_RE.exec(line);
   if (bare) return titleCase(line.replace(/[:]/g, "").trim());
   return null;
+}
+
+export function formatOrdinalFret(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
 }
 
 function isSectionLine(line: string): boolean {
@@ -131,18 +149,52 @@ function normalizeForMatch(s: string) {
   return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
-function lyricMatchScore(left: string, right: string): number {
+function tokenEditSimilarity(a: string, b: string): number {
+  const la = a.length;
+  const lb = b.length;
+  if (!la || !lb) return 0;
+  const maxLen = Math.max(la, lb);
+  // Bounded Levenshtein distance via rolling row
+  let prev = new Uint16Array(lb + 1);
+  let cur = new Uint16Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    cur[0] = i;
+    const ca = a[i - 1];
+    for (let j = 1; j <= lb; j++) {
+      const cost = ca === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    const tmp = prev;
+    prev = cur;
+    cur = tmp;
+  }
+  return 1 - prev[lb]! / maxLen;
+}
+
+export function lyricMatchScore(left: string, right: string): number {
   const a = normalizeForMatch(left);
   const b = normalizeForMatch(right);
   if (!a || !b) return 0;
   if (a === b) return 1;
-  if (a.startsWith(b) || b.startsWith(a)) return 0.9;
-  const shorter = a.length < b.length ? a : b;
-  let common = 0;
-  for (const char of new Set(shorter)) {
-    if (a.includes(char) && b.includes(char)) common += 1;
+  if (a.startsWith(b) || b.startsWith(a)) return 0.92;
+  const leftTokens = left
+    .toLowerCase()
+    .split(/\s+/)
+    .map(normalizeForMatch)
+    .filter(Boolean);
+  const rightTokens = right
+    .toLowerCase()
+    .split(/\s+/)
+    .map(normalizeForMatch)
+    .filter(Boolean);
+  let tokenScore = 0;
+  if (leftTokens.length && rightTokens.length) {
+    const rightSet = new Set(rightTokens);
+    const hits = leftTokens.filter((t) => rightSet.has(t)).length;
+    tokenScore = (2 * hits) / (leftTokens.length + rightTokens.length);
   }
-  return common / Math.max(1, new Set(shorter).size);
+  return Math.max(tokenScore, tokenEditSimilarity(a, b));
 }
 
 interface MatchedWindow {
@@ -466,8 +518,32 @@ export function buildSheet(
     return placed;
   });
 
-  // Also capture any server-detected instrumental intervals that didn't trigger above (e.g. slight window drift)
-  void instrumental;
+  // Capture any merged server-detected instrumental intervals (e.g. mid-song solos)
+  const serverIntroChords: ChordEvent[] = [];
+  const serverInterludeAfterLine: Map<number, ChordEvent[]> = new Map();
+  if (usingSynced && instrumental.length > 0) {
+    for (const iv of instrumental) {
+      if (iv.start < firstWinStart && iv.end <= firstWinStart + 0.5) continue;
+      if (iv.start >= lastWinEnd - 0.5) continue;
+      const inGap = chords.filter((c) => c.start >= iv.start && c.start < iv.end);
+      if (!inGap.length) continue;
+      let anchor = -1;
+      for (let wi = 0; wi < windows.length; wi++) {
+        if (windows[wi]!.to <= iv.start + 0.5) anchor = wi;
+      }
+      if (anchor >= 0 && !interludeAfterLine.has(anchor)) {
+        serverInterludeAfterLine.set(anchor, inGap);
+      } else if (anchor < 0 && introChords.length === 0) {
+        serverIntroChords.push(...inGap);
+      }
+    }
+  }
+  for (const [k, v] of serverInterludeAfterLine.entries()) {
+    interludeAfterLine.set(k, v);
+  }
+  if (introChords.length === 0 && serverIntroChords.length > 0) {
+    introChords.push(...serverIntroChords);
+  }
 
   // Build sections with inline `♪` music-only rows for intro, interludes, and outro
   const sections: SheetSection[] = [];
@@ -528,7 +604,30 @@ export function buildSheet(
 
 function instrumentalSheet(analysis: AnalysisResult, chords: ChordEvent[]): Sheet {
   const beat = 60 / (analysis.bpm || 120);
-  const barLen = beat * analysis.timeSignature;
+  const barLen = beat * (analysis.timeSignature || 4);
+
+  if (analysis.sections && analysis.sections.length > 0) {
+    const sections: SheetSection[] = [];
+    for (const sec of analysis.sections) {
+      const secChords = chords.filter((c) => c.start >= sec.start - 0.1 && c.start < sec.end);
+      if (!secChords.length) continue;
+      const bars: ChordEvent[][] = [];
+      for (const c of secChords) {
+        const barIdx = Math.max(0, Math.floor((c.start - sec.start) / barLen));
+        bars[barIdx] = bars[barIdx] ?? [];
+        bars[barIdx]!.push(c);
+      }
+      const lines: SheetLine[] = chunk(bars.filter(Boolean), 4).map((group) => ({
+        chords: layoutInstrumentalChords(group.flat()),
+        lyric: "",
+        isInstrumental: true,
+        instrumentalKind: sec.label.toLowerCase(),
+      }));
+      sections.push({ name: sec.label, lines });
+    }
+    if (sections.length > 0) return { sections };
+  }
+
   const bars: ChordEvent[][] = [];
   for (const c of chords) {
     const barIdx = Math.floor(c.start / barLen);
@@ -573,11 +672,12 @@ export interface SheetTextOptions {
 
 export function sheetToText(sheet: Sheet, o: SheetTextOptions): string {
   const effectiveTranspose = (o.transpose ?? 0) - (o.capo ?? 0);
-  const playKey = o.capo ? transposeChord(o.key, -o.capo, o.useFlats) : "";
+  const soundingKey = transposeChord(o.key, o.transpose ?? 0, o.useFlats);
+  const playKey = o.capo ? transposeChord(soundingKey, -o.capo, o.useFlats) : "";
   const head = [
     o.title || "Untitled",
     o.artist ? `by ${o.artist}` : "",
-    `Key: ${o.key}${o.capo ? ` (Play ${playKey} shapes · Capo: ${o.capo}th fret)` : " · Capo: none"}   Tempo: ${Math.round(o.bpm)} BPM`,
+    `Key: ${soundingKey}${o.capo ? ` (Play ${playKey} shapes · Capo: ${formatOrdinalFret(o.capo)} fret)` : " · Capo: none"}   Tempo: ${Math.round(o.bpm)} BPM`,
     "",
   ].filter((l) => l !== null);
 

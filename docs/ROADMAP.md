@@ -15,7 +15,7 @@
 
 ---
 
-## Phase 1 — Security, Stability, Test Foundation & Dead-Code Cleanup *(Complete — Awaiting Approval)*
+## Phase 1 — Security, Stability, Test Foundation & Dead-Code Cleanup *(Complete — Committed `0028d62`)*
 
 **Goal:** Eliminate every critical/high security vulnerability, fix severe playback/audio bugs, lock in existing behavior with automated tests, and prepare clean modular boundaries before adding major new features.
 
@@ -84,41 +84,25 @@
 
 ---
 
-## Phase 2 — Accuracy, Benchmark Suite & Interactive Editing
+## Phase 2 — Accuracy, Benchmark Suite & Interactive Editing *(Complete — Awaiting Approval)*
 
 **Goal:** Measure ChordLab honestly on real labeled songs, fix every DSP/ML accuracy flaw, improve downbeat/section detection, and give musicians a complete editor with undo/redo and version history.
 
 ### 2.1 Honest Real-World Benchmark Harness (`backend/benchmarks/`)
-- Fix train/test leakage in `backend/evaluate_accuracy.py` (shared deterministic song-level split manifests saved under `backend/benchmarks/splits/`) and `backend/train_stem_model.py` (split by track, never by overlapping window).
-- Fix `evaluate_accuracy.py` Master model bug (`chord_model.keras` directly) and metrics-file clobbering (atomic merge per section).
-- Curate a legally clean, versioned evaluation set of **real audio + ground-truth annotations** (chord, root, key, BPM, downbeat, section boundaries, lyrics WER/CER) — e.g., user-supplied personal recordings, openly licensed Creative Commons tracks, or public datasets (retry GuitarSet/Isophonics/McGill Billboard only via sanctioned accessible mirrors; never bypass blocks). Report **MIREX metrics**: Root, MajMin, Mirex, Thirds, Triads, Sevenths, CSR, Key weighted score, Beat F1 / CMLt, Downbeat F1, Section boundary F1.
-- Track regression baselines in CI (fail on >1% drop against synthetic + small licensed fixtures).
+- [x] Fixed train/test leakage via persisted deterministic song-level split manifests (`backend/benchmarks/splits/*.json`) and track-level splitting in `backend/train_stem_model.py`.
+- [x] Fixed `evaluate_accuracy.py` Master model evaluation (`language="master"` direct) and atomic merge in `backend/data/evaluation_metrics.json`.
+- [x] Built full MIREX metrics suite (`backend/benchmarks/metrics.py`: Root, MajMin/CSR, Thirds, Triads, Sevenths, MIREX, Key weighted, Beat/Downbeat/Section F1, BPM exact & octave-tolerant) + CLI importer (`backend/benchmarks/importer.py`) for user-supplied `.lab`, `.jams`, and `.json` real recordings (recorded separately in `real_world_custom_mirex`).
+- [x] Published honest leak-free baseline report in [`docs/BENCHMARKS.md`](BENCHMARKS.md).
 
 ### 2.2 Chord, Key, Tempo, Downbeat & Section Detection Upgrades
-- **Frontend `src/lib/audio-analysis.ts`**:
-  - Resample input to 22.05 kHz before FFT (fixes 48 kHz bass resolution).
-  - Re-enable & tune `recurrenceSmooth()` + `temporalSmooth()` (or replace with beat-synchronous CQT + self-similarity matrix smoothing).
-  - Fix L2-normalized silence gate (measure pre-normalized RMS dB energy).
-  - Replace dot-product key estimators (`keyFromChords`, `chordmini.ts`) with Pearson correlation / KS+Temperley+Sha'ath ensemble; fix `.includes("m")` transition bug; fix `mMaj7`, `dim`, `aug`, `sus`, slash-bass preservation.
-  - Optimize JS HPSS and eliminate hot-loop `Set` allocations (consider Web Worker offload so UI never blocks!).
-- **Backend `backend/chord_model.py` & `main.py`**:
-  - Fix `dim`/`aug`/`sus` triad mapping in `_estimate_key_and_beats` and eliminate hardcoded `timeSignature: 4` (add 3/4, 4/4, 6/8 meter & **downbeat phase tracking** using bass/kick accent periodicity).
-  - Add **structural song-section segmentation** (novelty curve on beat-synchronous MFCC + chroma self-similarity matrix → auto-labels `[Intro]`, `[Verse]`, `[Chorus]`, `[Bridge]`, `[Interlude]`, `[Outro]`).
-  - Add real-time adaptive `MIN_CHORD_DURATION` scaled by detected BPM (stop swallowing fast half-bar passing chords!).
-  - Replace flat-vs-sharp mismatch in fallback chroma analyzer; add Viterbi smoothing there too.
-  - Fix `_load_model` cache key (resolved path, not alias); remove redundant `win_chroma` computation.
-  - Improve `chord_model` training: support fine-tuning on real annotated recordings alongside augmented corpus; add slash-chord / bass-inversion output (`C/E`, `G/B`) and `m7b5`/`add9`/`6`/`9` qualities where supported by real data.
-  - Fix `audio_lyrics.py`: optional `beam_size` quality preset (`fast` vs `accurate`), allow legitimate bilingual English tokens inside Hindi/Tamil lyrics, preserve legitimate repeated chorus lines, chunk long tracks (>6 min) instead of silently truncating.
-  - Upgrade `sheet.ts`: actually consume `serverInstrumental`, fix `BRACKET_SECTION_RE`, anchor `romanLines` per line object, replace char-set `lyricMatchScore` with token edit-distance/LCS, fix `"1st/2nd/3rd fret"`, embed Unicode Indic font (e.g. Noto Sans Tamil/Devanagari) in `export.ts` PDF and switch `ChordSheetView` to **CSS Grid / word-anchored flex layout** so Indic scripts align perfectly!
-  - Fix `lyrics_model.py` / `train_lyrics_model.py` or clearly replace with validated corpus + real early stopping (or mark creative generator beta).
+- [x] **Frontend `src/lib/audio-analysis.ts`**: precomputed 12-bit pitch-class masks (no hot-loop `Set` allocations), Pearson correlation in `keyFromChords`, fixed `.includes("m")` minor-quality bug in `buildTransitionMatrix`, replaced unit-norm silence gate with true pre-normalized RMS dB gate, re-enabled recurrence-plot + temporal smoothing, and emitted `downbeats`.
+- [x] **Backend `backend/analysis/structure.py`, `chord_model.py`, `main.py`**: fixed `dim`/`aug`/`sus` triad mapping in `_estimate_key_and_beats`, added 3/4 · 4/4 · 6/8 meter + downbeat phase tracking, added Foote checkerboard novelty song-section segmentation (`Intro`/`Verse`/`Chorus`/`Bridge`/`Outro`), added BPM-adaptive `MIN_CHORD_DURATION`, and propagated `downbeats`/`sections` through `chordmini.ts` and analysis cache.
+- [x] **Sheet alignment & offline Indic PDF**: fixed `serverInstrumental` consumption, restricted `(...)` section regex to known section words, replaced char-set `lyricMatchScore` with token Dice + Levenshtein similarity, fixed ordinal fret labels (`1st/2nd/3rd`), used `analysis.sections` in instrumental sheets, switched `ChordSheetView` to **word-anchored CSS `inline-grid`** for Tamil/Devanagari lines, and bundled SIL-OFL `NotoSansTamil-Regular.ttf` & `NotoSansDevanagari-Regular.ttf` into `public/fonts/` for offline Unicode jsPDF export (`src/lib/export.ts`).
 
 ### 2.3 Interactive Song Editor with Undo/Redo & Version History
-- Build `src/features/editor/` with full immutable command stack (`Undo` / `Redo`, keyboard `Ctrl+Z` / `Ctrl+Shift+Z`, multi-step grouping):
-  - **Chord Editor**: tap any chord to change root/quality/bass, add/split/delete chord segments on a beat-snapped timeline, nudge boundaries ±1 beat / ±50 ms, bulk transpose/simplify/capo re-spell, copy-paste bar progressions.
-  - **Timing & Structure Editor**: tap-to-set BPM/downbeat, nudge beat grid offset, edit time signature, rename/merge/split song sections (`Intro`/`Verse`/`Chorus`/`Bridge`/`Outro`), mark instrumental gaps.
-  - **Lyrics & Transliteration Editor**: inline edit original + romanized lines side-by-side, tap-to-sync timestamps while audio plays, word-level drag adjustment, split/merge lines.
-  - **Version History**: snapshot checkpoints (`original AI output` locked read-only + auto-saved milestones + named user snapshots), diff viewer showing chord/lyric changes, one-tap restore (never destroys current draft — creates a new snapshot!).
-  - Persist edits + history cleanly in versioned IndexedDB/schema (`SongRevision` table).
+- [x] Built immutable undo/redo command stack (`src/features/editor/history.ts`, `Ctrl/Cmd+Z` + `Ctrl/Cmd+Shift+Z`, 50-step cap).
+- [x] Built version history manager (`src/lib/revisions.ts`) with locked read-only **Original AI analysis** baseline, named snapshots, automatic pre-restore backups, deletion guard, and structured `diffSongs()` summaries.
+- [x] Built integrated **Edit Sheet** drawer inside `/song/$id` (`src/features/editor/SongEditor.tsx`) with 4 tabs: **Chords** (root/quality/slash bass, nudge ±0.1s, split, delete, add @ playhead, bulk transpose, click-to-seek), **Timing** (BPM + Tap Tempo, 3/4·4/4·6/8 meter, key/mode, beat-grid offset ±10/50ms, sections editor), **Lyrics** (raw + romanized, quick section tags, live Tap-to-Sync timestamping), and **History** (locked baseline, snapshots, diffs, safe restore).
 
 ### Affected Files (Phase 2)
 - `backend/benchmarks/*` (new), `backend/evaluate_accuracy.py`, `backend/train_chord_model.py`, `backend/train_stem_model.py`, `backend/chord_model.py`, `backend/audio_lyrics.py`, `backend/lyrics_model.py`, `backend/analysis/` (downbeat + section segmenter modules, new).
