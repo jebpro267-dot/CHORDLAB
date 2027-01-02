@@ -19,6 +19,8 @@ WHISPER_CACHE = ROOT / "backend/data/whisper_cache"
 # Upgrade default to 'small' (much sharper Tamil/Hindi/English singing accuracy while fitting in ~700MB RAM int8).
 # Override with WHISPER_MODEL=medium or large-v3-turbo on higher-RAM servers.
 WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL", "small")
+WHISPER_BEAM_SIZE = max(1, min(5, int(os.getenv("WHISPER_BEAM_SIZE", "2"))))
+MAX_TRANSCRIBE_SECONDS = 900.0  # Support full tracks up to 15 minutes via chunking
 MIN_INSTRUMENTAL_GAP = 4.0
 
 _HALLUCINATION_RE = re.compile(
@@ -343,9 +345,10 @@ def transcribe_audio_lyrics(
                 _lhash = ""
 
     duration = float(len(samples) / sr)
-    if max_seconds and duration > max_seconds:
-        samples = samples[: int(max_seconds * sr)]
-        duration = max_seconds
+    cap_seconds = min(float(max_seconds), MAX_TRANSCRIBE_SECONDS) if max_seconds else MAX_TRANSCRIBE_SECONDS
+    if duration > cap_seconds:
+        samples = samples[: int(cap_seconds * sr)]
+        duration = cap_seconds
 
     # 1. Vocal isolation: FIRST reuse cached isolated vocals from stem separation,
     #    otherwise run warm in-process htdemucs_6s (no subprocess cold-start!) and cache it.
@@ -396,8 +399,8 @@ def transcribe_audio_lyrics(
             "language": (language or "english").lower(),
         }
 
-    # 3. faster-whisper ('small' int8) with exact word timestamps
-    stage(f"Transcribing sung lyrics (Whisper {WHISPER_MODEL_SIZE})…")
+    # 3. faster-whisper ('small' int8) with configurable beam size & chunking for tracks > 4 min
+    stage(f"Transcribing sung lyrics (Whisper {WHISPER_MODEL_SIZE}, beam={WHISPER_BEAM_SIZE})…")
     model = _load_whisper()
     w_lang = _LANG_TO_WHISPER.get((language or "auto").lower().strip())
     if not w_lang:
@@ -413,25 +416,65 @@ def transcribe_audio_lyrics(
     elif w_lang == "ta":
         initial_prompt = "தமிழ் பாடல் வரிகள்:"
 
-    segments, info = model.transcribe(
-        wav16,
-        language=w_lang,
-        task="transcribe",
-        beam_size=1,
-        best_of=1,
-        vad_filter=False,
-        word_timestamps=True,
-        condition_on_previous_text=False,
-        repetition_penalty=1.15,
-        no_repeat_ngram_size=3,
-        no_speech_threshold=0.72,
-        log_prob_threshold=-1.2,
-        compression_ratio_threshold=2.4,
-        initial_prompt=initial_prompt,
-    )
+    chunk_sec = 240.0
+    overlap_sec = 10.0
+    raw_segments_shifted: list[tuple[float, Any]] = []
+    info = None
+    if duration > chunk_sec + 30.0:
+        sr16 = 16000
+        offset = 0.0
+        chunk_idx = 1
+        while offset < duration:
+            end_off = min(duration, offset + chunk_sec)
+            stage(f"Transcribing chunk {chunk_idx} ({int(offset)}s–{int(end_off)}s)…")
+            chunk_wav = wav16[int(offset * sr16) : int(end_off * sr16)]
+            if len(chunk_wav) < sr16:
+                break
+            segs, info_c = model.transcribe(
+                chunk_wav,
+                language=w_lang,
+                task="transcribe",
+                beam_size=WHISPER_BEAM_SIZE,
+                best_of=WHISPER_BEAM_SIZE,
+                vad_filter=False,
+                word_timestamps=True,
+                condition_on_previous_text=False,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
+                no_speech_threshold=0.72,
+                log_prob_threshold=-1.2,
+                compression_ratio_threshold=2.4,
+                initial_prompt=initial_prompt,
+            )
+            if info is None:
+                info = info_c
+            for sg in segs:
+                if offset > 0 and float(sg.start) < overlap_sec * 0.5:
+                    continue
+                raw_segments_shifted.append((offset, sg))
+            if end_off >= duration:
+                break
+            offset = end_off - overlap_sec
+            chunk_idx += 1
+    else:
+        segments, info = model.transcribe(
+            wav16,
+            language=w_lang,
+            task="transcribe",
+            beam_size=WHISPER_BEAM_SIZE,
+            best_of=WHISPER_BEAM_SIZE,
+            vad_filter=False,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            repetition_penalty=1.15,
+            no_repeat_ngram_size=3,
+            no_speech_threshold=0.72,
+            log_prob_threshold=-1.2,
+            compression_ratio_threshold=2.4,
+            initial_prompt=initial_prompt,
+        )
+        raw_segments_shifted = [(0.0, sg) for sg in segments]
 
-    # Materialize lazily yielded segments while Whisper decodes, then update UI stage
-    raw_segments = list(segments)
     stage("Removing intro/interlude hallucinations & aligning words…")
 
     def _is_script_clean(word_txt: str) -> bool:
@@ -446,9 +489,9 @@ def transcribe_audio_lyrics(
     last_norm = ""
     repeat_run = 0
 
-    for seg in raw_segments:
-        seg_start = float(seg.start)
-        seg_end = float(seg.end)
+    for chunk_offset, seg in raw_segments_shifted:
+        seg_start = float(seg.start) + chunk_offset
+        seg_end = float(seg.end) + chunk_offset
         # Skip segments generated during music-only intros / interludes!
         if not _overlaps_vocal(seg_start, seg_end, vocal_intervals):
             continue
@@ -456,8 +499,8 @@ def transcribe_audio_lyrics(
         raw_words = list(getattr(seg, "words", None) or [])
         kept_words: list[dict[str, Any]] = []
         for w in raw_words:
-            ws = float(getattr(w, "start", seg_start))
-            we = float(getattr(w, "end", ws + 0.25))
+            ws = float(getattr(w, "start", float(seg.start))) + chunk_offset
+            we = float(getattr(w, "end", ws - chunk_offset + 0.25)) + chunk_offset
             wt = re.sub(r"\s+", " ", str(getattr(w, "word", "") or "").strip())
             if not wt or not _is_script_clean(wt):
                 continue

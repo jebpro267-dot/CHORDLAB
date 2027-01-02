@@ -1,12 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import { Library, LayoutGrid, Disc3, Settings } from "lucide-react";
+import { Library, LayoutGrid, Disc3, Sparkles, Settings } from "lucide-react";
 
 import { useAppSettings } from "@/lib/app-settings";
 
 const navItems = [
   { to: "/", label: "Library", Icon: Library, navKey: "library" as const },
   { to: "/chords", label: "Chords", Icon: LayoutGrid, navKey: "chords" as const },
-  { to: "/create", label: "Create Music", Icon: Disc3, navKey: "create" as const },
+  { to: "/improv", label: "Improv", Icon: Sparkles, navKey: null },
+  { to: "/create", label: "Create", Icon: Disc3, navKey: "create" as const },
   { to: "/settings", label: "Settings", Icon: Settings, navKey: null },
 ] as const;
 

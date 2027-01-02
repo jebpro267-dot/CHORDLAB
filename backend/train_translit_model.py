@@ -121,21 +121,26 @@ def build_hindi_corpus() -> dict[str, str]:
     return pairs
 
 
-def build_seq2seq_models(src_vocab: int, tgt_vocab: int, max_src: int, max_tgt: int, embed_dim: int = 48, units: int = 96) -> tuple[Any, Any, Any]:
-    """Build character-level GRU Encoder-Decoder with additive Bahdanau-style attention."""
+def build_seq2seq_models(src_vocab: int, tgt_vocab: int, max_src: int, max_tgt: int, embed_dim: int = 64, units: int = 64) -> tuple[Any, Any, Any]:
+    """Upgraded character-level BiGRU Encoder + GRU Decoder with cross-attention."""
     import tensorflow as tf
 
-    # Shared layers so training graph and inference encoder/decoder share exact trained weights
+    dec_units = units * 2
     enc_inputs = tf.keras.Input(shape=(max_src,), dtype="int32", name="enc_in")
     enc_emb_layer = tf.keras.layers.Embedding(src_vocab, embed_dim, mask_zero=False, name="enc_emb")
-    enc_gru = tf.keras.layers.GRU(units, return_sequences=True, return_state=True, name="enc_gru")
+    enc_bigru = tf.keras.layers.Bidirectional(
+        tf.keras.layers.GRU(units, return_sequences=True, return_state=True, dropout=0.10),
+        name="enc_bigru",
+    )
+    state_concat = tf.keras.layers.Concatenate(axis=-1, name="state_concat")
 
     enc_emb = enc_emb_layer(enc_inputs)
-    enc_outputs, enc_state = enc_gru(enc_emb)
+    enc_outputs, fw_state, bw_state = enc_bigru(enc_emb)
+    enc_state = state_concat([fw_state, bw_state])
 
     dec_inputs = tf.keras.Input(shape=(None,), dtype="int32", name="dec_in")
     dec_emb_layer = tf.keras.layers.Embedding(tgt_vocab, embed_dim, mask_zero=False, name="dec_emb")
-    dec_gru = tf.keras.layers.GRU(units, return_sequences=True, return_state=True, name="dec_gru")
+    dec_gru = tf.keras.layers.GRU(dec_units, return_sequences=True, return_state=True, dropout=0.10, name="dec_gru")
     attn_layer = tf.keras.layers.Attention(name="cross_attn")
     concat_layer = tf.keras.layers.Concatenate(axis=-1, name="ctx_concat")
     dense_out = tf.keras.layers.Dense(tgt_vocab, activation="softmax", name="out_proj")
@@ -146,20 +151,18 @@ def build_seq2seq_models(src_vocab: int, tgt_vocab: int, max_src: int, max_tgt: 
     merged = concat_layer([dec_outputs, context])
     logits = dense_out(merged)
 
-    train_model = tf.keras.Model([enc_inputs, dec_inputs], logits, name="translit_train")
+    train_model = tf.keras.Model([enc_inputs, dec_inputs], logits, name="translit_bigru_train")
     train_model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.004),
+        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0035),
         loss=tf.keras.losses.SparseCategoricalCrossentropy(),
         metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="char_acc")],
     )
 
-    # Inference encoder
     enc_model = tf.keras.Model(enc_inputs, [enc_outputs, enc_state], name="translit_enc")
 
-    # Inference single-step decoder
     step_dec_in = tf.keras.Input(shape=(1,), dtype="int32", name="step_in")
-    step_state_in = tf.keras.Input(shape=(units,), dtype="float32", name="step_state")
-    step_enc_out_in = tf.keras.Input(shape=(max_src, units), dtype="float32", name="step_enc_out")
+    step_state_in = tf.keras.Input(shape=(dec_units,), dtype="float32", name="step_state")
+    step_enc_out_in = tf.keras.Input(shape=(max_src, dec_units), dtype="float32", name="step_enc_out")
 
     s_emb = dec_emb_layer(step_dec_in)
     s_out, s_next_state = dec_gru(s_emb, initial_state=step_state_in)
@@ -251,12 +254,17 @@ def train_language(lang: str, pairs: dict[str, str], epochs: int = 18, seed: int
 
     val_loss, val_char_acc = train_model.evaluate([val_enc, val_dec_in], val_y, sample_weight=sw_val, verbose=0)
 
-    # Save encoder/decoder + metadata
+    # Atomic save encoder/decoder + metadata
     out_dir = ROOT / "backend/data"
     out_dir.mkdir(parents=True, exist_ok=True)
-    enc_model.save(out_dir / f"translit_{lang}_enc.keras")
-    dec_model.save(out_dir / f"translit_{lang}_dec.keras")
+    tmp_enc = out_dir / f"translit_{lang}_enc.tmp.keras"
+    tmp_dec = out_dir / f"translit_{lang}_dec.tmp.keras"
+    enc_model.save(tmp_enc)
+    dec_model.save(tmp_dec)
+    tmp_enc.replace(out_dir / f"translit_{lang}_enc.keras")
+    tmp_dec.replace(out_dir / f"translit_{lang}_dec.keras")
     meta = {
+        "architecture": "bigru_attention_seq2seq",
         "language": lang,
         "max_src_len": max_src,
         "max_tgt_len": max_tgt,
@@ -270,9 +278,20 @@ def train_language(lang: str, pairs: dict[str, str], epochs: int = 18, seed: int
     }
     (out_dir / f"translit_{lang}.meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Compute greedy exact-word & char accuracy on 60 random held-out words
-    sample_val = val_pairs[: min(60, len(val_pairs))]
+    # Compute greedy exact-word accuracy & CER on up to 150 held-out words
+    def _edit_dist(a: str, b: str) -> int:
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i] + [0] * len(b)
+            for j, cb in enumerate(b, 1):
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1))
+            prev = cur
+        return prev[-1]
+
+    sample_val = val_pairs[: min(150, len(val_pairs))]
     exact_hits = 0
+    total_edits = 0
+    total_chars = 0
     for src_w, tgt_w in sample_val:
         ids = [src_stoi.get(ch, src_stoi[UNK_TOK]) for ch in src_w]
         ids += [0] * (max_src - len(ids))
@@ -287,13 +306,18 @@ def train_language(lang: str, pairs: dict[str, str], epochs: int = 18, seed: int
                 break
             out_c.append(tgt_itos[str(nid)])
             cur = np.asarray([[nid]], dtype=np.int32)
-        if "".join(out_c) == tgt_w:
+        pred_w = "".join(out_c)
+        if pred_w == tgt_w:
             exact_hits += 1
+        total_edits += _edit_dist(pred_w, tgt_w)
+        total_chars += max(1, len(tgt_w))
 
     exact_pct = round(100.0 * exact_hits / max(1, len(sample_val)), 2)
+    cer_pct = round(100.0 * total_edits / max(1, total_chars), 2)
     meta["val_exact_word_accuracy_pct"] = exact_pct
+    meta["val_cer_pct"] = cer_pct
     (out_dir / f"translit_{lang}.meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"  [OK] {lang}: char_acc={val_char_acc*100:.2f}%, exact_word_acc={exact_pct:.2f}% ({exact_hits}/{len(sample_val)}), loss={val_loss:.4f}")
+    print(f"  [OK] {lang} BiGRU: char_acc={val_char_acc*100:.2f}%, exact_word_acc={exact_pct:.2f}%, CER={cer_pct:.2f}% ({exact_hits}/{len(sample_val)}), loss={val_loss:.4f}")
     return meta
 
 

@@ -30,28 +30,34 @@ N_FFT = 2048
 
 
 def build_stem_classifier(num_classes: int = len(STEM_NAMES)) -> Any:
-    """Build and compile a 2D Convolutional neural network for stem audio classification."""
+    """Upgraded BatchNorm Conv2D stem classifier (9 instruments)."""
     import tensorflow as tf
 
     inputs = tf.keras.Input(shape=(WINDOW_FRAMES, N_MELS, 1))
-    x = tf.keras.layers.Conv2D(32, (3, 3), padding="same", activation="relu")(inputs)
+    x = tf.keras.layers.Conv2D(32, (3, 3), padding="same", use_bias=False)(inputs)
+    x = tf.keras.layers.BatchNormalization()(x)
+    x = tf.keras.layers.Activation("relu")(x)
     x = tf.keras.layers.MaxPooling2D((2, 2))(x)
-    x = tf.keras.layers.Dropout(0.2)(x)
+    x = tf.keras.layers.SpatialDropout2D(0.15)(x)
 
-    x = tf.keras.layers.Conv2D(64, (3, 3), padding="same", activation="relu")(x)
+    x = tf.keras.layers.Conv2D(64, (3, 3), padding="same", use_bias=False)(x)
+    x = tf.keras.layers.BatchNormalization()(x)
+    x = tf.keras.layers.Activation("relu")(x)
     x = tf.keras.layers.MaxPooling2D((2, 2))(x)
-    x = tf.keras.layers.Dropout(0.25)(x)
+    x = tf.keras.layers.SpatialDropout2D(0.20)(x)
 
-    x = tf.keras.layers.Conv2D(128, (3, 3), padding="same", activation="relu")(x)
+    x = tf.keras.layers.Conv2D(128, (3, 3), padding="same", use_bias=False)(x)
+    x = tf.keras.layers.BatchNormalization()(x)
+    x = tf.keras.layers.Activation("relu")(x)
     x = tf.keras.layers.GlobalAveragePooling2D()(x)
 
     x = tf.keras.layers.Dense(128, activation="relu")(x)
     x = tf.keras.layers.Dropout(0.3)(x)
     outputs = tf.keras.layers.Dense(num_classes, activation="softmax")(x)
 
-    model = tf.keras.Model(inputs=inputs, outputs=outputs, name="chordlab_stem_classifier")
+    model = tf.keras.Model(inputs=inputs, outputs=outputs, name="chordlab_stem_classifier_v2")
     model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
+        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0012),
         loss=tf.keras.losses.SparseCategoricalCrossentropy(),
         metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")],
     )
@@ -178,9 +184,13 @@ def train_stem_classifier(data_dir: Path, epochs: int = 15, seed: int = 42) -> N
         tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=0.00005),
     ]
 
-    print(f"Training deep neural stem classifier for {epochs} epochs...")
+    # SpecAugment-lite noise + gain jitter on training mel windows only
+    rng = np.random.default_rng(seed)
+    X_train_aug = np.clip(X_train + rng.normal(0.0, 0.015, size=X_train.shape).astype(np.float32), 0.0, 1.0)
+
+    print(f"Training upgraded BatchNorm stem classifier for {epochs} epochs...")
     model.fit(
-        X_train,
+        X_train_aug,
         y_train,
         validation_data=(X_val, y_val),
         epochs=epochs,
@@ -190,10 +200,12 @@ def train_stem_classifier(data_dir: Path, epochs: int = 15, seed: int = 42) -> N
     )
 
     loss, acc = model.evaluate(X_val, y_val, verbose=0)
-    print(f"Stem model validation accuracy: {acc * 100:.2f}%, loss: {loss:.4f}")
+    print(f"Stem model validation accuracy (track-level split): {acc * 100:.2f}%, loss: {loss:.4f}")
 
     STEM_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    model.save(STEM_MODEL_PATH)
+    tmp_model = STEM_MODEL_PATH.with_suffix(".tmp.keras")
+    model.save(tmp_model)
+    tmp_model.replace(STEM_MODEL_PATH)
     STEM_LABELS_PATH.write_text(json.dumps(STEM_NAMES, indent=2), encoding="utf-8")
     print(f"Successfully saved stem classifier to {STEM_MODEL_PATH}")
 

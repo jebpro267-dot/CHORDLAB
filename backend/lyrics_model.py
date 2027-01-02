@@ -99,7 +99,14 @@ def lyrics_model_status() -> dict[str, str]:
     }
 
 
-def _sample_next(probs: Any, temperature: float = 0.85, top_k: int = 8, banned_ids: set[int] | None = None, rng: Any = None) -> int:
+def _sample_next(
+    probs: Any,
+    temperature: float = 0.85,
+    top_k: int = 8,
+    top_p: float = 0.90,
+    banned_ids: set[int] | None = None,
+    rng: Any = None,
+) -> int:
     import numpy as np
 
     p = np.asarray(probs, dtype=np.float64).copy()
@@ -120,6 +127,14 @@ def _sample_next(probs: Any, temperature: float = 0.85, top_k: int = 8, banned_i
         mask[top_idx] = True
         exp_p = np.where(mask, exp_p, 0.0)
     exp_p /= exp_p.sum() + 1e-12
+    # Nucleus (top-p) pruning keeps phrasing coherent without collapsing variety
+    if 0.0 < top_p < 1.0:
+        order = np.argsort(exp_p)[::-1]
+        cumsum = np.cumsum(exp_p[order])
+        keep_n = max(1, int(np.searchsorted(cumsum, top_p) + 1))
+        nucleus = np.zeros_like(exp_p)
+        nucleus[order[:keep_n]] = exp_p[order[:keep_n]]
+        exp_p = nucleus / (nucleus.sum() + 1e-12)
     if rng is not None:
         return int(rng.choice(len(exp_p), p=exp_p))
     return int(np.random.choice(len(exp_p), p=exp_p))

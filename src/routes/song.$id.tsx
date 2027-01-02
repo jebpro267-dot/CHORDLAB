@@ -45,6 +45,7 @@ import { ChordSheetView } from "@/components/ChordSheetView";
 import { InstrumentPicker } from "@/components/InstrumentPicker";
 
 import { StudioPanel } from "@/components/StudioPanel";
+import { ImprovisationStudio } from "@/components/improvisation/ImprovisationStudio";
 import { SongEditor } from "@/features/editor/SongEditor";
 
 import { getAudio, deleteAudio } from "@/lib/audio-store";
@@ -275,6 +276,14 @@ function SongPage() {
     return song.analysis.chords.find((c) => time >= c.start && time < c.end) ?? null;
 
   }, [song, time]);
+
+  const nextChord = useMemo(() => {
+    if (!song || !activeChord) return null;
+    const idx = song.analysis.chords.indexOf(activeChord);
+    return idx >= 0 && idx + 1 < song.analysis.chords.length
+      ? song.analysis.chords[idx + 1]!
+      : null;
+  }, [song, activeChord]);
 
 
 
@@ -642,6 +651,28 @@ function SongPage() {
           }
         }}
       />
+
+      {/* Playback-Synced Improvisation Studio */}
+      <div className="mt-4">
+        <ImprovisationStudio
+          songId={song.id}
+          activeChord={
+            activeChord && activeChord.label !== "N"
+              ? transposeChord(activeChord.label, effectiveTranspose, useFlats)
+              : transposeChord(song.analysis.chords.find((c) => c.label !== "N")?.label ?? song.analysis.key, effectiveTranspose, useFlats)
+          }
+          nextChord={
+            nextChord && nextChord.label !== "N"
+              ? transposeChord(nextChord.label, effectiveTranspose, useFlats)
+              : ""
+          }
+          songKeyPc={((song.analysis.keyPc + effectiveTranspose) % 12 + 12) % 12}
+          songMode={song.analysis.mode}
+          bpm={song.analysis.bpm}
+          capo={song.capo}
+          useFlats={useFlats}
+        />
+      </div>
 
 
 

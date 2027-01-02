@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AnalyzeRouteImport } from './routes/analyze'
 import { Route as ChordsRouteImport } from './routes/chords'
 import { Route as CreateRouteImport } from './routes/create'
+import { Route as ImprovRouteImport } from './routes/improv'
 import { Route as LiveRouteImport } from './routes/live'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TunerRouteImport } from './routes/tuner'
@@ -36,6 +37,11 @@ const ChordsRoute = ChordsRouteImport.update({
 const CreateRoute = CreateRouteImport.update({
   id: '/create',
   path: '/create',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ImprovRoute = ImprovRouteImport.update({
+  id: '/improv',
+  path: '/improv',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LiveRoute = LiveRouteImport.update({
@@ -64,6 +70,7 @@ export interface FileRoutesByFullPath {
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
   '/create': typeof CreateRoute
+  '/improv': typeof ImprovRoute
   '/live': typeof LiveRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
@@ -74,6 +81,7 @@ export interface FileRoutesByTo {
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
   '/create': typeof CreateRoute
+  '/improv': typeof ImprovRoute
   '/live': typeof LiveRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
@@ -85,6 +93,7 @@ export interface FileRoutesById {
   '/analyze': typeof AnalyzeRoute
   '/chords': typeof ChordsRoute
   '/create': typeof CreateRoute
+  '/improv': typeof ImprovRoute
   '/live': typeof LiveRoute
   '/settings': typeof SettingsRoute
   '/tuner': typeof TunerRoute
@@ -97,6 +106,7 @@ export interface FileRouteTypes {
     | '/analyze'
     | '/chords'
     | '/create'
+    | '/improv'
     | '/live'
     | '/settings'
     | '/tuner'
@@ -107,6 +117,7 @@ export interface FileRouteTypes {
     | '/analyze'
     | '/chords'
     | '/create'
+    | '/improv'
     | '/live'
     | '/settings'
     | '/tuner'
@@ -117,6 +128,7 @@ export interface FileRouteTypes {
     | '/analyze'
     | '/chords'
     | '/create'
+    | '/improv'
     | '/live'
     | '/settings'
     | '/tuner'
@@ -128,6 +140,7 @@ export interface RootRouteChildren {
   AnalyzeRoute: typeof AnalyzeRoute
   ChordsRoute: typeof ChordsRoute
   CreateRoute: typeof CreateRoute
+  ImprovRoute: typeof ImprovRoute
   LiveRoute: typeof LiveRoute
   SettingsRoute: typeof SettingsRoute
   TunerRoute: typeof TunerRoute
@@ -162,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: '/create'
       fullPath: '/create'
       preLoaderRoute: typeof CreateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/improv': {
+      id: '/improv'
+      path: '/improv'
+      fullPath: '/improv'
+      preLoaderRoute: typeof ImprovRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/live': {
@@ -200,6 +220,7 @@ const rootRouteChildren: RootRouteChildren = {
   AnalyzeRoute: AnalyzeRoute,
   ChordsRoute: ChordsRoute,
   CreateRoute: CreateRoute,
+  ImprovRoute: ImprovRoute,
   LiveRoute: LiveRoute,
   SettingsRoute: SettingsRoute,
   TunerRoute: TunerRoute,

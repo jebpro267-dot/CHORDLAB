@@ -453,35 +453,43 @@ def train_lyrics_lang(lang: str, epochs: int = 85, seq_len: int = 10, seed: int 
         inputs = tf.keras.Input(shape=(seq_len,), dtype="int32")
         x = tf.keras.layers.Embedding(vocab_size, 64, mask_zero=True)(inputs)
         x = tf.keras.layers.GRU(128, return_sequences=True)(x)
-        x = tf.keras.layers.Dropout(0.10)(x)
+        x = tf.keras.layers.LayerNormalization()(x)
+        x = tf.keras.layers.Dropout(0.18)(x)
         x = tf.keras.layers.GRU(96)(x)
+        x = tf.keras.layers.LayerNormalization()(x)
         x = tf.keras.layers.Dense(96, activation="relu")(x)
+        x = tf.keras.layers.Dropout(0.15)(x)
         outputs = tf.keras.layers.Dense(vocab_size, activation="softmax")(x)
-        m = tf.keras.Model(inputs, outputs, name=f"chordlab_lyrics_{lang}")
+        m = tf.keras.Model(inputs, outputs, name=f"chordlab_lyrics_{lang}_v2")
         m.compile(
-            optimizer=tf.keras.optimizers.Adam(learning_rate=0.008),
+            optimizer=tf.keras.optimizers.Adam(learning_rate=0.006),
             loss=tf.keras.losses.SparseCategoricalCrossentropy(),
             metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")],
         )
         return m
 
-    # 1. Honest held-out validation run
+    # 1. Honest held-out validation run with EarlyStopping on val_loss
+    early = tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)
     val_model = make_lm()
-    val_model.fit(X_tr, y_tr, validation_data=(X_val, y_val), epochs=30, batch_size=32, verbose=0)
+    val_model.fit(X_tr, y_tr, validation_data=(X_val, y_val), epochs=40, batch_size=32, callbacks=[early], verbose=0)
     val_loss, val_acc = val_model.evaluate(X_val, y_val, verbose=0)
     perplexity = round(float(math.exp(min(20.0, val_loss))), 2)
 
-    # 2. Final inference model trained on full curated corpus to fluent convergence
+    # 2. Final inference model trained on full curated corpus with LR decay
+    lr_cb = tf.keras.callbacks.ReduceLROnPlateau(monitor="loss", factor=0.6, patience=4, min_lr=0.0005)
     model = make_lm()
-    model.fit(X, y, epochs=epochs, batch_size=32, verbose=0)
+    model.fit(X, y, epochs=epochs, batch_size=32, callbacks=[lr_cb], verbose=0)
     tr_loss, tr_acc = model.evaluate(X, y, verbose=0)
 
     out_dir = ROOT / "backend/data"
     out_dir.mkdir(parents=True, exist_ok=True)
     model_path = out_dir / f"lyrics_model_{lang}.keras"
     meta_path = out_dir / f"lyrics_model_{lang}.meta.json"
-    model.save(model_path)
+    tmp_model = model_path.with_suffix(".tmp.keras")
+    model.save(tmp_model)
+    tmp_model.replace(model_path)
     meta = {
+        "architecture": "gru_layernorm_lm_v2",
         "language": lang,
         "seq_len": seq_len,
         "vocab_size": vocab_size,

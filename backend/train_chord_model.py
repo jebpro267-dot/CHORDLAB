@@ -109,7 +109,7 @@ def _windows_for_track(audio_path: Path, annotation_path: Path) -> tuple[Any, An
 
 
 def build_model(num_labels: int, n_bins: int = N_BINS) -> Any:
-    """Commercial-grade Conv2D + BatchNorm + BiGRU CRNN preserving all 24 harmonic+bass bins."""
+    """Upgraded Conv2D + SpatialDropout + BatchNorm + BiGRU + Self-Attention CRNN."""
     import tensorflow as tf
 
     inputs = tf.keras.Input(shape=(WINDOW_FRAMES, n_bins, 1))
@@ -117,8 +117,8 @@ def build_model(num_labels: int, n_bins: int = N_BINS) -> Any:
     x = tf.keras.layers.Conv2D(32, (5, 3), padding="same", use_bias=False)(inputs)
     x = tf.keras.layers.BatchNormalization()(x)
     x = tf.keras.layers.Activation("relu")(x)
+    x = tf.keras.layers.SpatialDropout2D(0.10)(x)
     x = tf.keras.layers.MaxPooling2D((2, 1))(x)
-    x = tf.keras.layers.Dropout(0.15)(x)
 
     x = tf.keras.layers.Conv2D(48, (3, 3), padding="same", use_bias=False)(x)
     x = tf.keras.layers.BatchNormalization()(x)
@@ -138,15 +138,18 @@ def build_model(num_labels: int, n_bins: int = N_BINS) -> Any:
     x = tf.keras.layers.Bidirectional(
         tf.keras.layers.GRU(64, return_sequences=True, dropout=0.18)
     )(x)
+    # Multi-head temporal self-attention lets every frame focus on stable chord sustain frames
+    attn_out = tf.keras.layers.MultiHeadAttention(num_heads=4, key_dim=32, dropout=0.1)(x, x)
+    x = tf.keras.layers.LayerNormalization()(x + attn_out)
     x = tf.keras.layers.GlobalAveragePooling1D()(x)
 
     x = tf.keras.layers.Dense(160, activation="relu")(x)
     x = tf.keras.layers.Dropout(0.28)(x)
     outputs = tf.keras.layers.Dense(num_labels, activation="softmax")(x)
 
-    model = tf.keras.Model(inputs=inputs, outputs=outputs, name="chordlab_crnn_24bin_cqt_bass")
+    model = tf.keras.Model(inputs=inputs, outputs=outputs, name="chordlab_crnn_attn_24bin")
     model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0020),
+        optimizer=tf.keras.optimizers.Adam(learning_rate=0.0018),
         loss=tf.keras.losses.SparseCategoricalCrossentropy(),
         metrics=[tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")],
     )
@@ -248,12 +251,22 @@ def train_single_model(
     np.random.seed(seed)
     tf.keras.utils.set_random_seed(seed)
 
-    print(f"\n=== Training {model_name} 24-bin CRNN CQT+Bass Model ({len(cached_tracks)} tracks) ===", flush=True)
+    from backend.benchmarks.splits import build_or_load_split
+
+    print(f"\n=== Training {model_name} 24-bin CRNN+Attention Model ({len(cached_tracks)} tracks) ===", flush=True)
+    # Match persisted benchmark split manifests (stem ids without prefix) so ZERO test tracks leak!
     groups = [g for _, _, g in cached_tracks]
+    split_name = "acr_master_v1" if "Master" in model_name else f"acr_{model_name.lower()}_v1"
+    raw_ids = [g.split("_", 1)[1] if "_" in g else g for g in groups]
+    split = build_or_load_split(split_name, raw_ids, test_ratio=0.2, seed=seed)
+    val_ids = set(split["test"])
+    val_idx = {i for i, rid in enumerate(raw_ids) if rid in val_ids}
+    if not val_idx or len(val_idx) == len(raw_ids):
+        idx_list = list(range(len(groups)))
+        random.Random(seed).shuffle(idx_list)
+        val_idx = set(idx_list[: max(6, round(len(idx_list) * 0.2))])
     idx_list = list(range(len(groups)))
-    random.Random(seed).shuffle(idx_list)
-    val_count = max(6, round(len(idx_list) * 0.2))
-    val_idx = set(idx_list[:val_count])
+    val_count = len(val_idx)
 
     train_x = np.concatenate([cached_tracks[i][0] for i in idx_list if i not in val_idx])
     train_y = np.concatenate([cached_tracks[i][1] for i in idx_list if i not in val_idx])
@@ -300,7 +313,8 @@ def train_single_model(
         flush=True,
     )
     return {
-        "architecture": "crnn_24bin_cqt_bass",
+        "architecture": "crnn_attn_24bin_cqt_bass",
+        "split_manifest": f"backend/benchmarks/splits/{split_name}.json",
         "tracks_total": len(cached_tracks),
         "test_tracks": val_count,
         "chord_accuracy_pct": round(float(acc) * 100.0, 2),

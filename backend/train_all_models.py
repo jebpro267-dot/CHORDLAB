@@ -36,16 +36,16 @@ def main() -> None:
         except Exception:
             metrics = {}
 
-    # 1. CQT-ACR Chord Models (reuse the 225 diverse multi-timbre tracks already built)
+    # 1. Upgraded 24-bin CQT+Bass CRNN+Attention ACR Models (leak-free splits!)
     print("\n" + "=" * 64)
-    print("STEP 1/4: Training CQT-ACR Chord Models (EN, HI, TA, Master)")
+    print("STEP 1/4: Training CRNN+Attention ACR Models (EN, HI, TA, Master)")
     print("=" * 64)
-    acr_res = train_acr_models(data_dir, epochs=10, seed=42, language="all", rebuild=False, tracks_per_lang=75)
+    acr_res = train_acr_models(data_dir, epochs=12, seed=42, language="all", rebuild=False, tracks_per_lang=140)
     metrics["tensorflow_acr"] = acr_res
 
-    # 2. Neural Transliteration BiGRU Seq2Seq Models (Hindi -> Hinglish, Tamil -> Tanglish)
+    # 2. Upgraded BiGRU Attention Transliteration Seq2Seq Models (HI->Hinglish, TA->Tanglish)
     print("\n" + "=" * 64)
-    print("STEP 2/4: Training Neural Transliteration Models (HI, TA)")
+    print("STEP 2/4: Training BiGRU Attention Transliteration Models (HI, TA)")
     print("=" * 64)
     hi_pairs = build_hindi_corpus()
     hi_meta = train_language("hindi", hi_pairs, epochs=16, seed=42)
@@ -53,22 +53,26 @@ def main() -> None:
     ta_meta = train_language("tamil", ta_pairs, epochs=16, seed=42)
     metrics["transliteration"] = {
         "hindi_to_hinglish": {
+            "architecture": hi_meta.get("architecture", "bigru_attention_seq2seq"),
             "train_pairs": hi_meta["train_pairs"],
             "val_pairs": hi_meta["val_pairs"],
             "val_char_accuracy_pct": hi_meta["val_char_accuracy_pct"],
             "val_exact_word_accuracy_pct": hi_meta["val_exact_word_accuracy_pct"],
+            "val_cer_pct": hi_meta.get("val_cer_pct"),
             "val_loss": hi_meta["val_loss"],
         },
         "tamil_to_tanglish": {
+            "architecture": ta_meta.get("architecture", "bigru_attention_seq2seq"),
             "train_pairs": ta_meta["train_pairs"],
             "val_pairs": ta_meta["val_pairs"],
             "val_char_accuracy_pct": ta_meta["val_char_accuracy_pct"],
             "val_exact_word_accuracy_pct": ta_meta["val_exact_word_accuracy_pct"],
+            "val_cer_pct": ta_meta.get("val_cer_pct"),
             "val_loss": ta_meta["val_loss"],
         },
     }
 
-    # 3. Multilingual Lyrics Generator GRU LMs (English, Hindi, Tamil)
+    # 3. Upgraded Multilingual Lyrics Generator GRU+LayerNorm LMs (EN, HI, TA)
     print("\n" + "=" * 64)
     print("STEP 3/4: Training Multilingual Lyrics Generator Models (EN, HI, TA)")
     print("=" * 64)
@@ -77,11 +81,11 @@ def main() -> None:
         lyrics_metrics[lang] = train_lyrics_lang(lang, epochs=35, seq_len=10, seed=42)
     metrics["lyrics_generator"] = lyrics_metrics
 
-    # 4. Stem Classifier CNN retrain
+    # 4. Upgraded BatchNorm Stem Classifier CNN (leak-free track-level split!)
     print("\n" + "=" * 64)
-    print("STEP 4/4: Retraining Neural Stem Classifier")
+    print("STEP 4/4: Retraining BatchNorm Neural Stem Classifier (Track-Level Split)")
     print("=" * 64)
-    train_stem_classifier(data_dir, epochs=10, seed=42)
+    train_stem_classifier(data_dir, epochs=12, seed=42)
 
     elapsed = round(time.perf_counter() - t0, 1)
     metrics["trained_at"] = time.strftime("%Y-%m-%d %H:%M:%S")

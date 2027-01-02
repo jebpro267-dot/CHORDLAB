@@ -84,7 +84,7 @@
 
 ---
 
-## Phase 2 — Accuracy, Benchmark Suite & Interactive Editing *(Complete — Awaiting Approval)*
+## Phase 2 — Accuracy, Benchmark Suite & Interactive Editing *(Complete — Committed `c736fe1`)*
 
 **Goal:** Measure ChordLab honestly on real labeled songs, fix every DSP/ML accuracy flaw, improve downbeat/section detection, and give musicians a complete editor with undo/redo and version history.
 
@@ -116,36 +116,34 @@
 
 ---
 
-## Phase 3 — Improvisation Studio
+## Phase 3 — Improvisation Studio & A–Z Model Upgrades *(Code Complete — CPU Retrain Running, Awaiting Approval)*
 
-**Goal:** Transform ChordLab from a passive chord reader into an interactive improvisation coach for Western, Hindustani, and Carnatic musicians.
+**Goal:** Transform ChordLab into an interactive improvisation coach for Western, Hindustani, and Carnatic musicians, and upgrade every ML training/inference pipeline A–Z.
 
 ### 3.1 Music Theory Engine (`src/lib/theory/`)
-- Comprehensive chord-to-scale & chord-scale compatibility engine (Ionian, Dorian, Phrygian, Lydian, Mixolydian, Aeolian, Locrian, Melodic/Harmonic minor modes, Diminished, Whole-Tone, Pentatonic, Blues, Bebop).
-- Functional analysis in major & minor keys (Roman numerals fixed for minor keys, secondary dominants, tritone subs, borrowed chords, modulation detection).
-- **Guide tones (3rds & 7ths)** and **chord tones / tension notes / avoid notes** computed dynamically for every chord change, showing smooth half-step voice-leading resolutions between consecutive chords.
-- **Arpeggio patterns** (root-3-5-7, inversions, enclosures, 1-octave & 2-octave shapes).
-- **Verified Hindustani & Carnatic Raga Knowledge Base (`src/lib/theory/ragas/`)**:
-  - Cross-checked against authoritative published references (Bhatkhande *Hindustani Sangeet Paddhati* / *Swarlipi* for 10 Thaats & core ragas like Yaman, Bhairav, Bhairavi, Kafi, Khamaj, Bilawal, Asavari, Todi, Marwa, Poorvi, Bageshri, Desh, Malkauns, Darbari Kanada, Bhimpalasi; Venkatamakhin / Subbarama Dikshitar 72-Melakarta schema & core janya ragas like Mayamalavagowla, Shankarabharanam, Kalyani, Kharaharapriya, Harikambhoji, Natabhairavi, Todi, Keeravani, Mohanam, Hamsadhwani, Kamboji, Abheri, Hindolam, Charukesi).
-  - Each raga entry includes: `aro` (ascent), `avaro` (descent), `thaat` / `melakarta`, `vadi` / `samvadi` (or `jiva`/`nyasa` swaras), `pakad`/characteristic phrases, time-of-day (`prahar`), Western pitch-class mapping & compatible chord families, **plus citation notes and automated unit tests verifying every aro/avaro/interval against its source definition**.
+- [x] `scales.ts`: 18 chord-scale types (diatonic modes, melodic/harmonic minor, pentatonics, blues, symmetric, bebop), chord-to-scale matcher, and arpeggio builder.
+- [x] `guide-tones.ts`: chord roles (root/3rd/5th/7th/tensions/avoid), smooth guide-tone voice-leading resolver (`G7 → C` / `Cmaj7`), and major/minor functional Roman numeral analyzer.
+- [x] `ragas/hindustani.ts`: 10 canonical Bhatkhande thaats + 15 core Hindustani ragas (`aro`, `avaro`, `thaat`, `vadi`/`samvadi`, `prahar`, `pakad`, compatible chords, Bhatkhande citation).
+- [x] `ragas/carnatic.ts`: verified 72-Melakarta Venkatamakhin generator (`melakartaIntervals(1..72)`) + 16 core Carnatic janya ragas (citations to Venkatamakhin / Subbarama Dikshitar).
+- [x] `ragas/index.ts`: unified chord/key-to-raga matcher across both traditions.
 
-### 3.2 Playback-Synced Visualizers (Fretboard & Piano)
-- New `src/components/improvisation/` interactive **Guitar/Bass/Ukulele Fretboard** and **2-Octave Piano** synced to `StudioPlayer` (and song playback!) via `requestAnimationFrame` + ref-driven CSS/Canvas updates (zero 60 FPS full-React-tree re-renders!):
-  - Color-coded scale tones, root, chord tones, guide tones (3rd/7th), target notes resolving to the **next** chord, and optional raga swara labels (`Sa Re Ga Ma Pa Dha Ni`).
-  - Left-handed toggle, CAGED / 3-notes-per-string / position selector, capo offset, tap-to-audition notes.
+### 3.2 Playback-Synced Visualizers & UI
+- [x] `src/components/improvisation/FretboardView.tsx`: interactive Guitar/Bass/Ukulele fretboard (right/left-handed, capo offset, root/guide/chord/scale/next-target color coding, swara labels, tap-to-audition).
+- [x] `src/components/improvisation/PianoRollView.tsx`: 2-octave interactive piano with matching color coding, swara labels & tap-to-play.
+- [x] `src/components/improvisation/ImprovisationStudio.tsx`, `src/routes/improv.tsx`, `src/components/BottomNav.tsx`, and synced integration inside `src/routes/song.$id.tsx`.
 
-### 3.3 Lick Library, Call-and-Response & Backing Tracks
-- Curated, playable **Lick Library** (blues, rock, jazz ii-V-I, neo-soul, pop, Carnatic/Hindustani swara phrases) stored as structured MIDI/tab/degree JSON — **transposes automatically to any key/chord**, renders on fretboard/piano/TAB, plays via clean safe Web Audio/soundfont engine, filterable by style, difficulty, chord quality, and raga.
-- **Call-and-Response Practice**: app plays a short phrase over a looped chord vamp/drone (Tanpura / Shruti box option for raga practice!), records user's response via mic, displays pitch contour vs target notes, advances difficulty adaptively.
-- **Backing Track Looper**: generate instant practice loops (drums + bass + comping chords or tanpura drone + tabla/mridangam tala cycles like Teental/Adi/Rupak/Jhaptal) with adjustable BPM, swing, key, transpose, count-in, and tempo-ramp trainer ("auto +5 BPM every 4 bars").
+### 3.3 Lick Library, Backing Tracks & Solo Feedback
+- [x] `src/lib/theory/licks.ts`: 16 curated transposable licks (Blues, Rock, Jazz ii–V–I, Neo-Soul, Pop, Hindustani & Carnatic swara phrases) with Web Audio call playback.
+- [x] `src/lib/theory/backing.ts`: zero-paid-API backing looper (Pop, Rock, Jazz, Blues, **Teental 16**, **Adi 8**, **Rupak 7**, **Jhaptal 10**), Tanpura/Shruti drone (`Pa`/`Ma`), swing, and tempo-ramp trainer.
+- [x] `src/lib/solo-feedback.ts`: YIN pitch + RMS onset solo analyzer (`% in-scale`, `% chord tones`, `±cents`, `ms pocket timing`, coaching tips), latency offset slider (`-150..+150 ms`), and IndexedDB solo take persistence.
 
-### 3.4 Solo Recording & Pitch/Timing Feedback
-- Record an audio solo directly synced to the song/backing loop (sample-accurate latency calibration wizard for Bluetooth/mic delay!).
-- Analyze recorded solo using YIN pitch tracking + onset detection (`src/lib/audio-analysis.ts` / Web Worker):
-  - **Pitch accuracy**: % in-scale, % landing on chord/guide tones on strong beats, average cent deviation (intonation graph), out-of-key note highlights.
-  - **Timing accuracy**: onset offset histogram (early / in-pocket / late in ms), groove consistency, subdivision breakdown.
-  - **Actionable musical feedback** (e.g., "Target E♭ on bar 3 beat 1 to nail the Cm7 chord change", "Rushing beat 3 by +28 ms on average").
-  - Save solo takes per song for A/B replay comparison.
+### 3.4 A–Z Model Pipeline Upgrades
+- [x] **ACR (`backend/train_chord_model.py`)**: 24-bin CQT+Bass CRNN + `SpatialDropout2D` + **Multi-Head Self-Attention** + `LayerNormalization`, leak-free persisted split manifests (`acr_{lang,master}_v1.json`), atomic `.tmp.keras` save.
+- [x] **Stem Classifier (`backend/train_stem_model.py`)**: leak-free track-level split (`stems_v1.json`) + `BatchNormalization` + `SpatialDropout2D` + SpecAugment-lite noise + atomic save.
+- [x] **Transliteration (`backend/train_translit_model.py`)**: upgraded encoder to **Bidirectional GRU + Attention Seq2Seq**, 150-word exact + CER evaluation, atomic save.
+- [x] **Lyrics LM (`backend/train_lyrics_model.py`, `backend/lyrics_model.py`)**: `LayerNormalization` + `EarlyStopping(val_loss)` + LR decay + **top-p nucleus sampling** + atomic save.
+- [x] **Whisper STT (`backend/audio_lyrics.py`)**: overlapping 240s chunk transcription up to 15 min (no more 6-min truncation) + configurable `WHISPER_BEAM_SIZE` (default `2`).
+- [x] **Orchestrator (`backend/train_all_models.py`)**: full end-to-end training & metrics runner (CPU retrain running in background).
 
 ### Affected Files (Phase 3)
 - `src/lib/theory/*` (scales, arpeggios, guide-tones, functional-harmony, ragas/hindustani, ragas/carnatic, licks, backing-gen — new).
