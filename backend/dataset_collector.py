@@ -42,17 +42,25 @@ ENGLISH_PROGRESSIONS = [
     [("C", 2.0), ("Am", 2.0), ("F", 2.0), ("G", 2.0)],
     [("G", 2.0), ("D", 2.0), ("Em", 2.0), ("C", 2.0)],
     [("D", 2.0), ("A", 2.0), ("Bm", 2.0), ("G", 2.0)],
+    [("E", 2.0), ("B", 2.0), ("C#m", 2.0), ("A", 2.0)],
+    [("F", 2.0), ("C", 2.0), ("Dm", 2.0), ("Bb", 2.0)],
     # Jazz / ii-V-I & Extensions
     [("Dm7", 2.0), ("G7", 2.0), ("Cmaj7", 4.0)],
     [("Cm7", 2.0), ("F7", 2.0), ("Bbmaj7", 4.0)],
     [("Em7", 2.0), ("A7", 2.0), ("Dmaj7", 4.0)],
-    # Blues / Rock 'n' Roll
+    [("Am7", 2.0), ("D7", 2.0), ("Gmaj7", 4.0)],
+    [("Gm7", 2.0), ("C7", 2.0), ("Fmaj7", 2.0), ("Bbmaj7", 2.0)],
+    # Blues / Rock 'n' Roll & Minor Blues
     [("E7", 4.0), ("A7", 2.0), ("E7", 2.0), ("B7", 1.0), ("A7", 1.0), ("E7", 2.0)],
     [("A7", 4.0), ("D7", 2.0), ("A7", 2.0), ("E7", 1.0), ("D7", 1.0), ("A7", 2.0)],
-    # Acoustic Folk / Ballad
+    [("Am", 2.0), ("Dm", 2.0), ("Am", 2.0), ("E7", 2.0)],
+    # Acoustic Folk / Worship / Ballad / Suspensions
     [("C", 2.0), ("Em", 2.0), ("F", 2.0), ("G", 2.0)],
     [("D", 2.0), ("F#m", 2.0), ("G", 2.0), ("A", 2.0)],
     [("Am", 2.0), ("Em", 2.0), ("F", 2.0), ("C", 2.0)],
+    [("G", 2.0), ("Dsus4", 1.0), ("D", 1.0), ("Em7", 2.0), ("Cadd9" if False else "Csus2", 2.0)],
+    [("C", 2.0), ("Fmaj7", 2.0), ("Am7", 2.0), ("Gsus4", 1.0), ("G", 1.0)],
+    [("Em", 2.0), ("C", 2.0), ("D", 2.0), ("Bdim", 1.0), ("Em", 2.0)],
 ]
 
 # Hindi / Bollywood / Hindustani Chord Progression Templates
@@ -61,52 +69,61 @@ HINDI_PROGRESSIONS = [
     [("C", 2.0), ("D", 2.0), ("Em", 2.0), ("C", 2.0)],
     [("G", 2.0), ("A", 2.0), ("Bm", 2.0), ("G", 2.0)],
     [("C", 2.0), ("Gsus4", 1.0), ("G", 1.0), ("Am", 2.0), ("F", 2.0)],
+    [("F", 2.0), ("G", 2.0), ("Am", 2.0), ("F", 2.0)],
     # Raag Bhairavi (Phrygian / Minor tonic, bII, bVII, bVI)
     [("Am", 2.0), ("G", 2.0), ("F", 2.0), ("E", 2.0)],
     [("Dm", 2.0), ("C", 2.0), ("Bb", 2.0), ("A", 2.0)],
     [("Em", 2.0), ("F", 2.0), ("Dm", 2.0), ("Em", 2.0)],
+    [("Fm", 2.0), ("Eb", 2.0), ("Db", 2.0), ("C", 2.0)],
     # Raag Kafi (Dorian - Minor tonic with major IV)
     [("Dm", 2.0), ("G", 2.0), ("Dm", 2.0), ("C", 2.0)],
     [("Am", 2.0), ("D", 2.0), ("Am", 2.0), ("G", 2.0)],
-    # Classic Bollywood Ballad / Ghazal (Minor 9th, Harmonic Minor, V7)
+    [("Em", 2.0), ("A", 2.0), ("Em", 2.0), ("D", 2.0)],
+    # Classic Bollywood Ballad / Ghazal (Harmonic Minor, V7, bVI)
     [("Am", 2.0), ("Dm", 2.0), ("E7", 2.0), ("Am", 2.0)],
     [("Dm", 2.0), ("Gm", 2.0), ("A7", 2.0), ("Dm", 2.0)],
     [("Cm", 2.0), ("Fm", 2.0), ("G7", 2.0), ("Cm", 2.0)],
-    # Modern Bollywood Anthem (Arijit / Pritam / Rahman style)
+    [("Bm", 2.0), ("Em", 2.0), ("F#7", 2.0), ("Bm", 2.0)],
+    # Raag Bilawal / Asavari / Modern Bollywood Anthem
     [("Em", 2.0), ("C", 2.0), ("D", 2.0), ("Bm", 2.0)],
     [("Em", 2.0), ("D", 2.0), ("C", 2.0), ("D", 2.0)],
     [("Am", 2.0), ("Fmaj7", 2.0), ("G", 2.0), ("Em7", 2.0)],
     [("C", 2.0), ("Am", 2.0), ("F", 2.0), ("G", 2.0), ("Em", 2.0), ("F", 2.0)],
     [("Dm", 2.0), ("C", 2.0), ("Dm", 2.0), ("Bb", 1.0), ("C", 1.0)],
+    [("G", 2.0), ("Em7", 2.0), ("Csus2", 2.0), ("Dsus4", 1.0), ("D", 1.0)],
 ]
 
-# Tamil / Kollywood / Carnatic Chord Progression Templates
+# Tamil / Kollywood / Carnatic / Christian Worship Chord Progression Templates
 TAMIL_PROGRESSIONS = [
     # Ilaiyaraaja Signature Keeravani (Harmonic Minor harmonic richness)
     [("Am", 2.0), ("Dm", 2.0), ("E", 2.0), ("F", 1.0), ("G", 1.0)],
     [("Dm", 2.0), ("Gm", 2.0), ("A", 2.0), ("Bb", 1.0), ("C", 1.0)],
     [("Cm", 2.0), ("Fm", 2.0), ("G", 2.0), ("Ab", 1.0), ("Bb", 1.0)],
-    # Ilaiyaraaja Chromatic Third Mediant Shifts (C -> Eb, Am -> F#m, C -> Ab)
+    [("Em", 2.0), ("Am", 2.0), ("B7", 2.0), ("C", 1.0), ("D", 1.0)],
+    # Ilaiyaraaja Chromatic Third Mediant Shifts
     [("C", 2.0), ("Eb", 2.0), ("F", 2.0), ("G", 2.0)],
     [("Am", 2.0), ("F#m", 2.0), ("F", 2.0), ("E", 2.0)],
     [("C", 2.0), ("Ab", 2.0), ("Bb", 2.0), ("C", 2.0)],
-    # Raag Natabhairavi (Natural minor with prominent modal degrees)
+    # Raag Natabhairavi / Abheri / Kalyani
     [("Am", 2.0), ("F", 2.0), ("Dm", 2.0), ("G", 2.0)],
     [("Dm", 2.0), ("Bb", 2.0), ("Gm", 2.0), ("C", 2.0)],
-    # A.R. Rahman Masterpiece Progressions (Roja, Bombay, Alaipayuthey)
+    [("D", 2.0), ("E", 2.0), ("F#m", 2.0), ("A", 2.0)],
+    [("Dm", 2.0), ("C", 2.0), ("Gm", 2.0), ("F", 2.0)],
+    # A.R. Rahman Masterpiece Progressions
     [("Dm", 2.0), ("Bbmaj7", 2.0), ("C", 2.0), ("Am7", 2.0)],
     [("Dm", 2.0), ("C", 2.0), ("Bb", 2.0), ("Asus4", 1.0), ("A", 1.0)],
     [("Gm", 2.0), ("Eb", 2.0), ("F", 2.0), ("Bb", 1.0), ("Cm", 1.0), ("D7", 2.0)],
     [("C", 2.0), ("F", 2.0), ("G", 2.0), ("C", 2.0)],
-    # Raag Charukesi (Major 3rd, Minor 6th modal mix)
+    # Raag Charukesi & Mayamalavagowla
     [("C", 2.0), ("Dm", 2.0), ("Fm", 2.0), ("C", 2.0)],
     [("F", 2.0), ("Gm", 2.0), ("Bbm", 2.0), ("F", 2.0)],
-    # Raag Mayamalavagowla (Bhairav equivalent)
     [("C", 2.0), ("Db", 2.0), ("Fm", 2.0), ("C", 2.0)],
-    # Modern Tamil / Anirudh / Harris Jayaraj
+    # Modern Tamil / Worship / Anirudh / Harris Jayaraj
     [("Dm", 2.0), ("C", 2.0), ("Bb", 2.0), ("Am", 2.0)],
     [("Em", 2.0), ("C", 2.0), ("G", 2.0), ("D", 2.0)],
+    [("D", 2.0), ("A", 2.0), ("Bm", 2.0), ("G", 2.0)],
     [("C", 2.0), ("Am", 2.0), ("F", 2.0), ("G", 2.0)],
+    [("Bm", 2.0), ("G", 2.0), ("D", 2.0), ("A", 2.0)],
 ]
 
 
@@ -255,7 +272,7 @@ def synthesize_chord_audio(
         seg_audio = np.zeros(seg_samples, dtype=np.float32)
 
         if chord_name != "N":
-            # Mix root position with occasional 1st/2nd inversion bass note
+            # Mix root position with occasional 1st/2nd inversion bass note (~30%)
             inv_roll = float(rng.random())
             bass_pc = root
             if inv_roll > 0.80 and len(chord_chroma) >= 3:
@@ -342,21 +359,28 @@ def synthesize_chord_audio(
                     vib = 0.01 * np.sin(2 * np.pi * 5.4 * nt)
                     seg_audio[s0:s1] += 0.16 * m_env * np.sin(2 * np.pi * m_freq * (1 + vib) * nt)
 
-            # Real-world percussion bursts (kick/snare/hi-hat transients)
+            # Real-world percussion bursts (kick/snare/hi-hat transients at varied tempo)
             if add_drums:
-                hit_period = 0.5
-                for ht in np.arange(0.0, duration, hit_period):
+                hit_period = float(rng.choice([0.42, 0.48, 0.50, 0.55, 0.62]))
+                for hit_i, ht in enumerate(np.arange(0.0, duration, hit_period)):
                     hs = int(ht * sample_rate)
-                    hlen = min(int(0.11 * sample_rate), seg_samples - hs)
+                    hlen = min(int(0.12 * sample_rate), seg_samples - hs)
                     if hlen <= 0:
                         continue
                     dt = np.linspace(0, hlen / sample_rate, hlen, endpoint=False, dtype=np.float32)
-                    # Kick thump
-                    seg_audio[hs : hs + hlen] += 0.25 * np.sin(2 * np.pi * (110 * np.exp(-26 * dt) + 48) * dt) * np.exp(-20 * dt)
-                    # Hi-hat / snare noise on off-beats
-                    if int(round(ht / hit_period)) % 2 == 1:
+                    if hit_i % 2 == 0:
+                        # Kick thump
+                        seg_audio[hs : hs + hlen] += 0.27 * np.sin(2 * np.pi * (120 * np.exp(-26 * dt) + 46) * dt) * np.exp(-19 * dt)
+                    else:
+                        # Snare body + crack
+                        seg_audio[hs : hs + hlen] += 0.14 * np.sin(2 * np.pi * 185 * dt) * np.exp(-24 * dt)
                         noise = rng.normal(0, 1, hlen).astype(np.float32)
-                        seg_audio[hs : hs + hlen] += 0.14 * noise * np.exp(-32 * dt)
+                        seg_audio[hs : hs + hlen] += 0.15 * noise * np.exp(-30 * dt)
+                    # Subtle hi-hat shimmer on every beat
+                    hh_noise = rng.normal(0, 1, min(hlen, int(0.04 * sample_rate))).astype(np.float32)
+                    hh_len = len(hh_noise)
+                    ht_d = np.linspace(0, hh_len / sample_rate, hh_len, endpoint=False, dtype=np.float32)
+                    seg_audio[hs : hs + hh_len] += 0.06 * hh_noise * np.exp(-55 * ht_d)
 
         # Realistic room & mix noise floor
         noise_amp = float(rng.uniform(0.004, 0.028))
@@ -374,6 +398,31 @@ def synthesize_chord_audio(
         })
         current_sample += seg_samples
         current_time += duration
+
+    # Algorithmic multi-tap room reverb (simulates studio/hall sustain without slow convolution)
+    reverb_wet = float(rng.uniform(0.0, 0.24))
+    if reverb_wet > 0.04 and len(waveform) > sample_rate // 4:
+        rev = np.zeros_like(waveform)
+        for delay_ms, tap_gain in ((37, 0.42), (79, 0.30), (143, 0.20), (227, 0.12)):
+            d = int(sample_rate * delay_ms / 1000.0)
+            if d < len(waveform):
+                rev[d:] += tap_gain * waveform[:-d]
+        waveform = waveform + reverb_wet * rev
+
+    # Subtle EQ tilt (warm bass-heavy mix vs bright acoustic mix)
+    eq_tilt = float(rng.uniform(-0.35, 0.35))
+    if eq_tilt > 0.10:
+        # Slight high-frequency emphasis (difference boost)
+        waveform[1:] = waveform[1:] + eq_tilt * (waveform[1:] - waveform[:-1])
+    elif eq_tilt < -0.10:
+        # Slight warm low-pass smoothing
+        alpha = min(0.45, abs(eq_tilt))
+        waveform[1:] = (1.0 - alpha) * waveform[1:] + alpha * waveform[:-1]
+
+    # Soft dynamic compression (simulates mastered commercial pop loudness)
+    if float(rng.random()) < 0.70:
+        drive = float(rng.uniform(1.3, 2.2))
+        waveform = np.tanh(waveform * drive).astype(np.float32)
 
     max_amp = float(np.max(np.abs(waveform)) + 1e-9)
     if max_amp > 0:
@@ -393,7 +442,7 @@ def build_and_save_dataset(
     output_dir: Path,
     language: str,
     progressions: list[list[tuple[str, float]]],
-    num_tracks: int = 75,
+    num_tracks: int = 140,
 ) -> int:
     """Build a diverse, realistic multi-timbre dataset with audio and ground-truth chord annotations."""
     import numpy as np

@@ -40,7 +40,7 @@ import { analyzeWithTensorFlow } from "@/lib/chordmini";
 
 import { importLink } from "@/lib/link-import.functions";
 
-import { fetchSyncedLyrics, generateLyricsAI, transcribeAudioLyrics, type SyncedLine } from "@/lib/lyrics-fetch.functions";
+import { fetchSyncedLyrics, generateLyricsAI, transcribeAudioLyrics, transcribeCachedAudioLyrics, type InstrumentalInterval, type SyncedLine } from "@/lib/lyrics-fetch.functions";
 
 import { romanizeLyrics } from "@/lib/lyrics.functions";
 
@@ -264,7 +264,7 @@ function parseFileTitleAndArtist(raw: string): { title: string; artist: string }
 
   const dash = name.match(/^(.{1,60}?)\s+[-–—]\s+(.+)$/);
 
-  if (dash) {
+  if (dash && dash[1] && dash[2]) {
 
     return { artist: dash[1].trim(), title: dash[2].trim() };
 
@@ -298,6 +298,9 @@ function formatLyricsSourceLabel(source?: string): string {
     case "whisper_small":
       return "Whisper audio model";
     default:
+      if (source && source.startsWith("whisper_")) {
+        return source.includes("+demucs") ? "Whisper + Demucs vocal model" : "Whisper audio model";
+      }
       return source && source.startsWith("gemini_") ? "Gemini AI" : "local audio model";
   }
 }
@@ -321,6 +324,8 @@ function AnalyzePage() {
   const [lyrics, setLyrics] = useState("");
 
   const [synced, setSynced] = useState<SyncedLine[]>([]);
+  const [romanizedCache, setRomanizedCache] = useState("");
+  const [instrumentalIntervals, setInstrumentalIntervals] = useState<InstrumentalInterval[]>([]);
 
   const [style, setStyle] = useState<Style>(settings.defaults.romanization_style);
 
@@ -450,6 +455,10 @@ function AnalyzePage() {
 
         syncedLyrics: SyncedLine[];
 
+        instrumentalIntervals?: InstrumentalInterval[];
+
+        lyricsPending?: boolean;
+
         analysis: AnalysisResult;
 
       }>("/api/analyze-link", {
@@ -458,7 +467,7 @@ function AnalyzePage() {
 
         headers: { "content-type": "application/json" },
 
-        body: JSON.stringify({ url: rawLink, language: acrLanguage }),
+        body: JSON.stringify({ url: rawLink, language: acrLanguage, includeLyrics: false }),
 
       });
 
@@ -486,108 +495,103 @@ function AnalyzePage() {
 
       if (cleanArtwork) setArtwork(cleanArtwork);
 
-      if (res.lyrics) setLyrics(res.lyrics);
+      let finalLyrics = res.lyrics || "";
+      let finalRomanized = res.transliteratedLyrics || "";
+      let finalSynced: SyncedLine[] = res.syncedLyrics || [];
+      let finalInstrumental: InstrumentalInterval[] = res.instrumentalIntervals || [];
 
-      if (res.syncedLyrics) setSynced(res.syncedLyrics);
+      if (finalLyrics) setLyrics(finalLyrics);
+      if (finalRomanized) setRomanizedCache(finalRomanized);
+      if (finalSynced.length) setSynced(finalSynced);
+      if (finalInstrumental.length) setInstrumentalIntervals(finalInstrumental);
 
+      setProgress(48);
+      setStage("Caching audio on device…");
 
-
-      setProgress(75);
-
-      setStage("Caching audio and syncing lyrics...");
-
-
-
-      // Download audio blob in background to cache in IndexedDB
-
+      // Download audio blob so playback works offline too
       try {
-
         const audioRes = await backendFetch(res.audioUrl);
-
         if (audioRes.ok) {
-
           const blob = await audioRes.blob();
-
           await putAudio(res.id, blob);
-
         }
-
       } catch (cacheErr) {
-
         console.warn("Could not cache audio locally:", cacheErr);
-
       }
 
-
-
-      // Transliteration: reuse direct Whisper/Seq2Seq output when available, else call local /api/romanize
-      let romanized = res.transliteratedLyrics || "";
-
-      if (!romanized && res.lyrics && res.lyrics.trim() && style !== "english" && settings.features.lyric_romanization) {
-
-        setStage("Transliterating lyrics");
-
-        setProgress(90);
-
+      // Wait for async Whisper + Demucs lyrics job BEFORE opening the chord sheet
+      // (each status poll finishes in <50ms, so Cloudflare's 100s timeout never fires!)
+      if (res.lyricsPending && settings.features.lyrics_lookup) {
+        setProgress(55);
+        setStage("Isolating singing vocals & transcribing lyrics…");
         try {
-
-          const r = await romanizeLyrics({ data: { lyrics: res.lyrics, style } });
-
-          romanized = r.text;
-
-        } catch {
-
-          // ignore
-
+          const tr = await transcribeCachedAudioLyrics({
+            audioId: res.id,
+            language: acrLanguage,
+            style,
+            onStage: (s) => {
+              setStage(s);
+              setProgress((p) => Math.min(92, Math.max(p, 58) + 5));
+            },
+          });
+          if (tr.instrumentalIntervals && tr.instrumentalIntervals.length) {
+            finalInstrumental = tr.instrumentalIntervals;
+            setInstrumentalIntervals(finalInstrumental);
+          }
+          if (tr.found && (tr.plain || tr.synced.length)) {
+            finalLyrics = tr.plain || tr.synced.map((l) => l.text).join("\n");
+            finalRomanized = tr.transliterated || "";
+            finalSynced = tr.synced;
+            setLyrics(finalLyrics);
+            setRomanizedCache(finalRomanized);
+            setSynced(finalSynced);
+          }
+        } catch (trErr) {
+          console.warn("Audio lyrics transcription warning:", trErr);
+          toast.warning("Lyrics could not be transcribed — opening detected chords & key.");
         }
-
       }
 
+      // Fallback transliteration when lyrics exist without precomputed Seq2Seq output
+      if (!finalRomanized && finalLyrics.trim() && style !== "english" && settings.features.lyric_romanization) {
+        setStage("Transliterating lyrics…");
+        setProgress(94);
+        try {
+          const r = await romanizeLyrics({ data: { lyrics: finalLyrics, style } });
+          finalRomanized = r.text;
+        } catch {
+          // ignore
+        }
+      }
 
-
-      setStage("Saving chord sheet");
-
+      setStage("Saving chord sheet…");
       setProgress(98);
 
       saveSong({
-
         id: res.id,
-
         title: cleanTitle,
-
         artist: cleanArtist,
-
         createdAt: Date.now(),
-
         analysis: res.analysis,
-
-        lyrics: res.lyrics || "",
-
-        romanized,
-
+        lyrics: finalLyrics,
+        romanized: finalRomanized,
         romanizationStyle: style,
-
         capo: 0,
-
         transpose: 0,
-
         notes: `Imported from ${rawLink}`,
-
         engine: "tensorflow",
-
         ...(cleanArtwork ? { artwork: cleanArtwork } : {}),
-
         ...(res.audioUrl ? { audioUrl: res.audioUrl } : {}),
-
-        ...(res.syncedLyrics && res.syncedLyrics.length ? { syncedLyrics: res.syncedLyrics } : {}),
-
+        ...(finalSynced.length ? { syncedLyrics: finalSynced } : {}),
+        ...(finalInstrumental.length ? { instrumentalIntervals: finalInstrumental } : {}),
       });
 
-
-
       setProgress(100);
-
-      toast.success(`Full song analyzed! Opening "${cleanTitle}"...`);
+      toast.success(
+        finalLyrics
+          ? `Full song ready: chords, key & synced lyrics for "${cleanTitle}"!`
+          : `Chords & key ready for "${cleanTitle}"!`,
+      );
 
       void navigate({ to: "/song/$id", params: { id: res.id } });
 
@@ -621,7 +625,8 @@ function AnalyzePage() {
     lookupArtist?: string,
     durationHint?: number,
     audioOverride?: File,
-  ): Promise<{ plain: string; transliterated?: string; synced: SyncedLine[] } | null> {
+    onStage?: (stage: string) => void,
+  ): Promise<{ plain: string; transliterated?: string; synced: SyncedLine[]; instrumentalIntervals?: InstrumentalInterval[] } | null> {
     const audioTarget = audioOverride || file;
     const t = (lookupTitle || title).trim();
     const a = (lookupArtist || artist).trim();
@@ -633,40 +638,53 @@ function AnalyzePage() {
 
     setFetchingLyrics(true);
     try {
-      // Primary: directly analyze the song audio with local Whisper (+ neural Hinglish/Tanglish) — NO online fetching!
+      // Primary: directly analyze the song audio with local Whisper + Demucs (+ neural Hinglish/Tanglish) — NO online fetching!
       const res = audioTarget
         ? await transcribeAudioLyrics({
             file: audioTarget,
             language: acrLanguage,
             style,
+            ...(onStage ? { onStage } : {}),
           })
         : await fetchSyncedLyrics({
             data: { title: t, ...(a ? { artist: a } : {}), ...(durationHint ? { duration: durationHint } : {}) },
           });
 
+      if (res.instrumentalIntervals && res.instrumentalIntervals.length) {
+        setInstrumentalIntervals(res.instrumentalIntervals);
+      }
+
       if (res.found && (res.plain || res.synced.length)) {
         const plainText = res.plain || res.synced.map((l) => l.text).join("\n");
-        const useTranslit =
-          Boolean(res.transliterated) &&
-          (style === "hinglish" || style === "tanglish" || style === "auto");
-        setLyrics(useTranslit && res.transliterated ? `${plainText}\n\n--- Romanized ---\n${res.transliterated}` : plainText);
+        const translitText = res.transliterated || "";
+        setLyrics(plainText);
+        setRomanizedCache(translitText);
         setSynced(res.synced);
 
         if (!silent) {
           const srcLabel = formatLyricsSourceLabel(res.source);
           toast.success(
             audioTarget
-              ? res.transliterated
+              ? translitText
                 ? `Transcribed lyrics from audio via ${srcLabel} (+ neural ${res.language === "tamil" ? "Tanglish" : "Hinglish"})`
                 : `Transcribed ${res.synced.length} timed lines directly from audio via ${srcLabel}`
               : `Generated lyrics locally via ${srcLabel}`,
           );
         }
-        return { plain: plainText, transliterated: res.transliterated, synced: res.synced };
+        return {
+          plain: plainText,
+          ...(translitText ? { transliterated: translitText } : {}),
+          synced: res.synced,
+          ...(res.instrumentalIntervals ? { instrumentalIntervals: res.instrumentalIntervals } : {}),
+        };
       }
 
       if (!silent) toast.info("No clear sung lyrics detected in the audio. You can paste lyrics below or tap AI.");
-      return null;
+      return {
+        plain: "",
+        synced: [],
+        ...(res.instrumentalIntervals ? { instrumentalIntervals: res.instrumentalIntervals } : {}),
+      };
     } catch {
       if (!silent) toast.error("Audio lyrics transcription failed");
       return null;
@@ -694,14 +712,9 @@ function AnalyzePage() {
         },
       });
       if (res.found && (res.plain || res.synced.length)) {
-        const useTranslit =
-          Boolean(res.transliterated) &&
-          (style === "hinglish" || style === "tanglish" || style === "auto");
-        const displayed =
-          useTranslit && res.transliterated
-            ? `${res.plain}\n\n--- Romanized ---\n${res.transliterated}`
-            : res.plain || res.synced.map((l) => l.text).join("\n");
-        setLyrics(displayed);
+        const plainText = res.plain || res.synced.map((l) => l.text).join("\n");
+        setLyrics(plainText);
+        setRomanizedCache(res.transliterated || "");
         setSynced(res.synced);
         const srcLabel = formatLyricsSourceLabel(res.source);
         toast.success(
@@ -942,25 +955,23 @@ function AnalyzePage() {
 
 
       let lyricText = lyrics;
-
       let syncedLines = currentSynced;
-
-      let presetRomanized = "";
+      let presetRomanized = romanizedCache;
+      let finalInstrumental = instrumentalIntervals;
 
       if (!lyricText.trim() && settings.features.lyrics_lookup) {
-
-        setStage("Transcribing lyrics directly from audio…");
-
-        setProgress(88);
-
-        const found = await grabLyrics(true, currentTitle, currentArtist, duration, targetFile);
-
+        setStage("Isolating singing vocals & transcribing lyrics…");
+        setProgress(58);
+        const found = await grabLyrics(true, currentTitle, currentArtist, duration, targetFile, (s) => {
+          setStage(s);
+          setProgress((p) => Math.min(92, Math.max(p, 60) + 5));
+        });
         if (found) {
           if (found.synced.length) syncedLines = found.synced;
           if (found.plain.trim()) lyricText = found.plain;
           if (found.transliterated) presetRomanized = found.transliterated;
+          if (found.instrumentalIntervals?.length) finalInstrumental = found.instrumentalIntervals;
         }
-
       }
 
 
@@ -1026,6 +1037,7 @@ function AnalyzePage() {
         ...(currentArtwork ? { artwork: currentArtwork } : {}),
 
         ...(syncedLines.length ? { syncedLyrics: syncedLines } : {}),
+        ...(finalInstrumental.length ? { instrumentalIntervals: finalInstrumental } : {}),
 
       });
 
@@ -1418,6 +1430,8 @@ function AnalyzePage() {
           onChange={(e) => {
 
             setLyrics(e.target.value);
+
+            setRomanizedCache("");
 
             setSynced([]);
 

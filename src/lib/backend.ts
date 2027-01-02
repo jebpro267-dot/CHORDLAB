@@ -8,13 +8,14 @@
  *  3. PERMANENT_BACKEND_URL hard-coded fallback (Cloudflare tunnel)
  *  4. LOCAL_WIFI_BACKEND_URL fallback (Direct local PC IP on Wi-Fi)
  */
-export const PERMANENT_BACKEND_URL = "https://scenarios-outputs-benz-harvard.trycloudflare.com";
-export const LOCAL_WIFI_BACKEND_URL = "http://192.168.0.110:8000";
+export const PERMANENT_BACKEND_URL = "https://salad-tribute-finite-targets.trycloudflare.com";
+export const LOCAL_WIFI_BACKEND_URL = "http://192.168.0.101:8000";
 
 const DEAD_LEGACY_HOSTS = [
   "onrender.com",
   "certification-manga-framing-varied",
   "enter-decent-blink-wallet",
+  "scenarios-outputs-benz-harvard",
 ];
 
 /**

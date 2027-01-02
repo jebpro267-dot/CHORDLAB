@@ -7,15 +7,24 @@ The user application is a mobile-friendly React and TypeScript SPA built with Vi
 ## How It Works
 
 1. **Audio Upload / Recording / Song Link (`/analyze`)**:
-   - Paste a YouTube/Spotify link (`/api/analyze-link` via `yt-dlp` with Node JS runtime support), pick an audio file (`.mp3`, `.wav`, `.m4a`, `.aac`, `.flac`, `.ogg`, `.webm` — with automatic `imageio-ffmpeg` conversion fallback for mobile formats), or record from the microphone.
-   - Audio is decoded **once** (`decode_audio_mono`), analyzed with tuning-corrected **harmonic CQT + bass chroma**, fused between the language-specialized TensorFlow CNN and CQT acoustic templates, smoothed with **Viterbi HMM decoding** + minimum-duration merging (`0.70s`), and scored with an ensemble **Krumhansl-Kessler + Temperley + Sha'ath** key estimator plus tonic cadence weighting.
-2. **Direct Local Audio-to-Lyrics Transcription (no online lyrics scraping)**:
-   - `/api/transcribe-lyrics` and `/api/analyze-link` run `faster-whisper` (`base`, `int8` CPU, `vad_filter=False` so singing over instruments is preserved) directly on the audio waveform to produce timestamped sung lyrics across **English**, **Hindi**, and **Tamil**.
-   - Hindi and Tamil transcripts are automatically transliterated into **Hinglish** and **Tanglish** via ChordLab's trained neural BiGRU Seq2Seq attention models (`/api/romanize`).
+   - Paste a YouTube/Spotify link (`/api/analyze-link` via `yt-dlp` using modern default player clients), pick an audio file (`.mp3`, `.wav`, `.m4a`, `.aac`, `.flac`, `.ogg`, `.webm` — with automatic `imageio-ffmpeg` conversion fallback for mobile formats), or record from the microphone.
+   - Audio is decoded **once** (`decode_audio_mono`), analyzed with tuning-corrected **24-bin stacked harmonic CQT + low-register bass CQT chroma**, classified by the language-specialized **Conv2D + BatchNorm + BiGRU CRNN** (`crnn_24bin_cqt_bass`, falling back cleanly to 12-bin CNNs when present), fused with CQT acoustic templates, smoothed with **musical HMM Viterbi decoding** (circle-of-fifths, relative major/minor, diatonic neighbors, and tritone penalties) + minimum-duration merging (`0.70s`), and scored with an ensemble **Krumhansl-Kessler + Temperley + Sha'ath** key estimator.
+   - Analysis results are cached on disk by SHA-256 hash (`backend/data/analysis_cache/`) for near-instant repeat analysis.
+2. **Direct Local Audio-to-Lyrics Transcription & Word-Level Alignment (no online lyrics scraping)**:
+   - `/api/transcribe-start`, `/api/transcribe-upload-start`, and `/api/transcribe-status/{job_id}` run asynchronously (immune to Cloudflare's 100s HTTP timeout) with live stage progress. `/analyze` awaits completion before opening `/song/$id`.
+   - Uses **`faster-whisper` (`small`, `int8` CPU)** directly on isolated vocals (reusing cached `vocals16k` WAVs from stem separation when available, otherwise running in-process `htdemucs_6s` or DSP bandpass fallback), `word_timestamps=True`, `repetition_penalty=1.15`, `no_repeat_ngram_size=3`, script-leak filtering for Indic songs, and a calibrated vocal-energy + formant gate to eliminate hallucinated words during instrumental intros/interludes/outros.
+   - Hindi and Tamil transcripts are automatically transliterated into **Hinglish** and **Tanglish** via ChordLab's trained neural BiGRU Seq2Seq attention models (`/api/romanize`), caching unique words while preserving word timestamps.
+   - `src/lib/sheet.ts` and `ChordSheetView.tsx` snap chords to exact word timestamps (preventing mid-word Indic glyph drift) and display every music-only interval `>= 4.0s` (intro, interlude, outro) as a dedicated **`♪` instrumental row** containing all chords in exact order.
+   - Transcription results are cached by SHA-256 hash (`backend/data/lyrics_cache/`).
    - An optional **AI** button invokes ChordLab's trained local multilingual GRU lyrics models (`backend/lyrics_model.py`, `/api/generate-lyrics`) for creative original lyrics when you do not have audio.
-3. **Conditional Instrument Stem Separation (`/api/separate`)**:
-   - Demucs (`htdemucs`, with automatic Butterworth + mid-side DSP fallback when CPU timeout is hit) separates core stems and runs a calibrated acoustic presence detector (`backend/stem_model.py`) so the returned ZIP contains **only the instruments genuinely present in the song** alongside `manifest.json` and the `X-Detected-Stems` header.
-   - `StudioPanel` displays only detected tracks with `% mix` badges, engine tag (`Demucs` / `DSP`), solo/mute/volume controls, and one-tap **Re-separate** (clearing old cached stems automatically).
+3. **In-Process 6-Stem & Studio HD Instrument Separation (`backend/stem_engine.py`)**:
+   - Runs Demucs **in-process** with a warm singleton model cache (zero subprocess cold start, up to 8 CPU threads, direct `soundfile`/FFmpeg decoding bypassing TorchCodec):
+     - **Fast 6-Stem (`mode="fast"`, default)**: native 6-stem **`htdemucs_6s`** (`vocals`, `drums`, `bass`, `guitar`, `piano`, `other`), classifying neural guitar stems as `acoustic_guitar`, `electric_guitar`, or `guitar` cleanly.
+     - **Studio HD (`mode="studio"`)**: 2-pass dual-model ensemble combining **`htdemucs_6s`** (`guitar`, `piano`, `other`) + 4-model fine-tuned **`htdemucs_ft`** (`vocals`, `drums`, `bass`) with sub-28 Hz rumble filtering, soft inter-stem bleed gating, and `-1.0 dBFS` true-peak safety limiting.
+   - Packages only genuinely detected stems as **192 kbps stereo MP3** inside a `ZIP_STORED` archive (~7.3× smaller than raw WAV) alongside `manifest.json` and `X-Detected-Stems`.
+   - Async job routes (`/api/separate-start`, `/api/separate-cached-start`, `/api/separate-status/{job_id}`, `/api/separate-download/{job_id}`) stream smooth chunk-by-chunk progress (including `BagOfModels` progress across all 4 `htdemucs_ft` sub-models) and skip re-uploading audio for link-imported songs. Legacy sync `/api/separate` remains supported.
+   - Shares `stem_cache/` and `stem_cache/vocals16k/` by SHA-256 hash so repeat separations return in milliseconds and Whisper skips duplicate Demucs runs.
+   - `StudioPanel` includes a **Fast 6-Stem / Studio HD** toggle, live `<Progress />` bar, `% mix` badges, engine/cache badges (`6-Stem`, `Studio HD`, `DSP`, `Cached`), solo/mute/volume controls, and one-tap **Re-separate**.
 4. **GuitarTuna-Style Chromatic Tuner (`/tuner`)**:
    - Uses YIN/CMNDF pitch detection (`detectPitchDetailed` in `src/lib/audio-analysis.ts`) with parabolic interpolation, 8 tuning presets, `AUTO` mode, hold-to-lock confirmation chime, interactive SVG headstock, plucked reference tones, and `A4` calibration (`430–450 Hz`).
 5. **9-Page Admin Console (`/admin/`)**:
@@ -34,7 +43,7 @@ python -m backend.train_all_models
 Or train individual model families:
 
 ```sh
-python -m backend.train_chord_model --language all --tracks-per-lang 75 --epochs 10 --rebuild
+python -m backend.train_chord_model --language all --tracks-per-lang 140 --epochs 14 --rebuild
 python -m backend.train_translit_model --language all --epochs 16
 python -m backend.train_lyrics_model --language all --epochs 85
 python -m backend.train_stem_model --epochs 10
@@ -42,11 +51,11 @@ python -m backend.train_stem_model --epochs 10
 
 Latest held-out metrics saved locally in `backend/data/evaluation_metrics.json`:
 
-- **CQT-ACR Chord Models** (225 diverse multi-timbre tracks with inversions, percussion, passing melody tones, ±32-cent tuning jitter, noise, and 12-semitone augmentation):
-  - English: **92.94%** chord / **93.32%** root (`val_loss=0.2467`)
-  - Hindi: **82.45%** chord / **89.22%** root (`val_loss=0.7105`)
-  - Tamil: **80.46%** chord / **86.49%** root (`val_loss=0.7733`)
-  - Master (Unified): **89.73%** chord / **92.74%** root (`val_loss=0.3310`)
+- **24-bin CQT+Bass CRNN Chord Models** (`crnn_24bin_cqt_bass`, 420 diverse multi-timbre tracks with inversions, percussion grooves, passing melody tones, multi-tap room reverb, soft compression, EQ tilt, ±32-cent tuning jitter, noise, gain jitter, SpecAugment-lite masking, and independent mod-12 augmentation on harmonic + bass bands):
+  - English: **96.23%** chord / **96.91%** root (`val_loss=0.1184`, up from 92.94% / 0.2467)
+  - Hindi: **86.20%** chord / **92.74%** root (`val_loss=0.5710`, up from 82.45% / 0.7105)
+  - Tamil: **80.31%** chord / **86.05%** root (`val_loss=0.8531`, vs 80.46% on older easier corpus)
+  - Master (Unified): **92.39%** chord / **95.26%** root (`val_loss=0.2545`, up from 89.73% / 0.3310)
 - **Neural Transliteration (BiGRU Seq2Seq with Attention)**:
   - Hindi → Hinglish (`3,080` schwa-deletion-aware pairs): **95.00%** exact-word accuracy (`val_loss=0.0473`)
   - Tamil → Tanglish (`5,546` pairs from `src/lib/tanglish-lexicon.json`): **73.33%** exact-word accuracy (`val_loss=0.0560`)
@@ -86,8 +95,8 @@ FastAPI interactive OpenAPI docs are available at `http://localhost:8000/docs`.
 
 - **Auth**: `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`
 - **Analysis**: `/api/chord-model`, `/api/analyze-link`, `/api/chordmini`, `/api/chords`, `/api/chords/{label}`
-- **Lyrics & Transliteration**: `/api/transcribe-lyrics`, `/api/lyrics`, `/api/generate-lyrics`, `/api/romanize`
-- **Audio & Stems**: `/api/separate`, `/api/import-link`, `/api/download-audio`, `/api/audio-file/{file_name}`
+- **Lyrics & Transliteration**: `/api/transcribe-start`, `/api/transcribe-upload-start`, `/api/transcribe-status/{job_id}`, `/api/transcribe-lyrics`, `/api/lyrics`, `/api/generate-lyrics`, `/api/romanize`
+- **Audio & Stems**: `/api/separate-start`, `/api/separate-cached-start`, `/api/separate-status/{job_id}`, `/api/separate-download/{job_id}`, `/api/separate`, `/api/import-link`, `/api/download-audio`, `/api/audio-file/{file_name}`
 - **Config & Admin**: `/api/public-config`, `/api/admin/login`, `/api/admin/overview`, `/api/admin/health`, `/api/admin/settings`, `/api/admin/settings/reset`, `/api/admin/users`, `/api/admin/cache`
 
 ## Environment Configuration
@@ -101,8 +110,9 @@ Copy `.env.example` to `.env` (never commit `.env` or secrets):
 | `CORS_ORIGINS` | Comma-separated allowed web and Capacitor origins. |
 | `ADMIN_USERNAME` | Initial seeded admin username (defaults to `jebin`). |
 | `ADMIN_PASSWORD` | Password used to seed the initial administrator account hash in SQLite. |
-| `WHISPER_MODEL` | Local `faster-whisper` model size (`tiny`, `base`, `small`, `medium`; defaults to `base`). |
-| `DEMUCS_MODEL` | Demucs model name (defaults to `htdemucs`). |
+| `WHISPER_MODEL` | Local `faster-whisper` model size (`tiny`, `base`, `small`, `medium`; defaults to `small`). |
+| `WHISPER_DEMUCS_TIMEOUT` | Optional timeout (seconds) for Demucs subprocess fallback during vocal isolation (defaults to `180`). |
+| `DEMUCS_MODEL` | Demucs model override for subprocess fallback (in-process engine uses `htdemucs_6s` and `htdemucs_ft`). |
 | `DEMUCS_PYTHON` | Python executable with Demucs installed. |
 | `GEMINI_API_KEY` | Optional server-side Gemini API key (only used if explicitly invoking `engine: "gemini"`). |
 | `CHORD_MODEL_PATH` | Optional override path for master `.keras` chord model. |

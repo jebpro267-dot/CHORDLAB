@@ -18,10 +18,16 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { deleteAudio, getAudio, putAudio } from "@/lib/audio-store";
-import { startSeparation, type StemManifest } from "@/lib/separate";
+import {
+  startCachedSeparation,
+  startSeparation,
+  type SeparationMode,
+  type StemManifest,
+} from "@/lib/separate";
 import { STEMS, STEM_LABELS, StudioPlayer, type StemName, type TrackName } from "@/lib/studio";
 import type { Song } from "@/lib/storage";
 
@@ -32,6 +38,7 @@ export interface Marker {
 
 const SUB_STEMS: StemName[] = [
   "piano",
+  "guitar",
   "acoustic_guitar",
   "electric_guitar",
   "flute",
@@ -87,6 +94,8 @@ export function StudioPanel({ song }: { song: Song }) {
   const [mix, setMix] = useState<Record<string, { volume: number; muted: boolean }>>({});
   const [stemMeta, setStemMeta] = useState<StemManifest | null>(null);
   const [separating, setSeparating] = useState(false);
+  const [sepMode, setSepMode] = useState<SeparationMode>("fast");
+  const [sepProgress, setSepProgress] = useState(0);
   const [sepStage, setSepStage] = useState("");
 
   const duration = song.analysis.duration || 1;
@@ -216,7 +225,7 @@ export function StudioPanel({ song }: { song: Song }) {
 
   async function separate() {
     const blob = await getAudio(song.id);
-    if (!blob) {
+    if (!blob && !song.audioUrl) {
       toast.error("The audio for this song isn't saved on this device");
       return;
     }
@@ -226,10 +235,32 @@ export function StudioPanel({ song }: { song: Song }) {
       setPlaying(false);
     }
     setSeparating(true);
-    setSepStage("Uploading & detecting instruments…");
+    setSepProgress(2);
+    setSepStage(
+      sepMode === "studio"
+        ? "Starting Studio HD ensemble (htdemucs_ft + htdemucs_6s)…"
+        : "Starting fast native 6-stem separation (htdemucs_6s)…",
+    );
+    const onProgress = (pct: number, stage: string) => {
+      setSepProgress(pct);
+      setSepStage(stage);
+    };
     try {
-      setSepStage("Separating only detected instruments (this can take a minute)…");
-      const { stems: separated, manifest } = await startSeparation(blob);
+      let result;
+      if (song.audioUrl) {
+        try {
+          result = await startCachedSeparation(song.id, sepMode, onProgress);
+        } catch {
+          if (!blob) throw new Error("Server cache expired — save audio locally to separate.");
+          result = await startSeparation(blob, sepMode, onProgress);
+        }
+      } else if (blob) {
+        result = await startSeparation(blob, sepMode, onProgress);
+      } else {
+        throw new Error("Audio is unavailable for separation.");
+      }
+
+      const { stems: separated, manifest } = result;
 
       // Remove any previously saved stems so re-separating never keeps stale ghost tracks
       await Promise.all(STEMS.map((s) => deleteAudio(`${song.id}::${s}`)));
@@ -261,7 +292,12 @@ export function StudioPanel({ song }: { song: Song }) {
       );
       if (separated.length > 0) {
         const names = separated.map((s) => STEM_LABELS[s.name]).join(", ");
-        toast.success(`Detected ${separated.length} instrument${separated.length !== 1 ? "s" : ""}: ${names}`);
+        const speedNote = manifest?.cached
+          ? " (instant cache)"
+          : manifest?.elapsed_s
+            ? ` in ${manifest.elapsed_s.toFixed(1)}s`
+            : "";
+        toast.success(`Detected ${separated.length} instrument${separated.length !== 1 ? "s" : ""}${speedNote}: ${names}`);
       } else {
         toast.info("No distinct active instruments detected above the silence floor.");
       }
@@ -269,6 +305,7 @@ export function StudioPanel({ song }: { song: Song }) {
       toast.error(e instanceof Error ? e.message : "Separation failed");
     } finally {
       setSeparating(false);
+      setSepProgress(0);
       setSepStage("");
     }
   }
@@ -441,37 +478,81 @@ export function StudioPanel({ song }: { song: Song }) {
 
           {/* Mixer */}
           <div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2 text-sm">
                 <Headphones className="size-4 text-muted-foreground" /> Tracks
               </span>
-              <Button
-                size="sm"
-                variant={hasStems ? "outline" : "secondary"}
-                disabled={separating}
-                onClick={() => void separate()}
-              >
-                {separating ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : hasStems ? (
-                  <RefreshCw className="size-3.5" />
-                ) : null}
-                {separating
-                  ? "Separating…"
-                  : hasStems
-                    ? "Re-separate"
-                    : "Separate vocals & instruments"}
-              </Button>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-md border border-border bg-surface-2/60 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={separating}
+                    onClick={() => setSepMode("fast")}
+                    className={`rounded px-2 py-1 font-medium transition-colors ${
+                      sepMode === "fast"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    title="Fast native 6-stem htdemucs_6s (vocals, drums, bass, guitar, piano, other)"
+                  >
+                    Fast 6-Stem
+                  </button>
+                  <button
+                    type="button"
+                    disabled={separating}
+                    onClick={() => setSepMode("studio")}
+                    className={`rounded px-2 py-1 font-medium transition-colors ${
+                      sepMode === "studio"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    title="Dual-model HD ensemble (slower, max quality): htdemucs_ft (vocals/drums/bass) + htdemucs_6s (guitar/piano) + bleed gate"
+                  >
+                    Studio HD
+                  </button>
+                </div>
+                <Button
+                  size="sm"
+                  variant={hasStems ? "outline" : "secondary"}
+                  disabled={separating}
+                  onClick={() => void separate()}
+                >
+                  {separating ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : hasStems ? (
+                    <RefreshCw className="size-3.5" />
+                  ) : null}
+                  {separating
+                    ? `${sepProgress}%`
+                    : hasStems
+                      ? "Re-separate"
+                      : "Separate stems"}
+                </Button>
+              </div>
             </div>
-            {separating && <p className="mt-1 text-xs text-muted-foreground">{sepStage}</p>}
+            {separating && (
+              <div className="mt-2.5 space-y-1.5">
+                <p className="text-xs text-muted-foreground">{sepStage}</p>
+                <Progress value={sepProgress} />
+              </div>
+            )}
             <div className="mt-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5">
+              <span className="flex flex-wrap items-center gap-1.5">
                 {hasStems
                   ? `${detectedStemCount} instrument${detectedStemCount !== 1 ? "s" : ""} detected`
                   : "Original track only"}
                 {hasStems && stemMeta?.engine && (
                   <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide">
-                    {stemMeta.engine === "demucs" ? "Demucs" : "DSP"}
+                    {stemMeta.engine === "demucs_studio"
+                      ? "Studio HD"
+                      : stemMeta.engine === "demucs"
+                        ? "6-Stem"
+                        : "DSP"}
+                  </span>
+                )}
+                {hasStems && stemMeta?.cached && (
+                  <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] text-primary">
+                    Cached
                   </span>
                 )}
               </span>

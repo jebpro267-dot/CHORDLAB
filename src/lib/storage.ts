@@ -13,7 +13,7 @@ export interface Song {
   audioUrl?: string | undefined;
   createdAt: number;
   analysis: AnalysisResult;
-  /** raw lyrics pasted by the user */
+  /** raw lyrics pasted by the user or transcribed from audio */
   lyrics: string;
   /** romanized (Hinglish / Tanglish / etc.) lyrics */
   romanized: string;
@@ -25,8 +25,15 @@ export interface Song {
   engine?: "tensorflow" | "chordmini" | "local";
   /** ChordMini models used, when engine === "chordmini" */
   models?: { beatModel: string; chordModel: string };
-  /** time-synced lyric lines (LRCLIB), used for exact chord placement */
-  syncedLyrics?: { time: number; text: string }[];
+  /** time-synced lyric lines (with optional end & word-level timestamps) */
+  syncedLyrics?: {
+    time: number;
+    end?: number;
+    text: string;
+    words?: { start: number; end: number; word: string }[];
+  }[];
+  /** music-only intro/interlude/outro intervals (>= 4s) detected from vocals */
+  instrumentalIntervals?: { start: number; end: number; kind: string }[];
 }
 
 const KEY = "chordlab.songs.v1";
@@ -35,8 +42,6 @@ const KEY = "chordlab.songs.v1";
  * Reads and parses the songs array stored in `localStorage`.
  * Returns an empty array when running outside a browser or when the stored
  * value cannot be parsed.
- *
- * @returns Parsed array of `Song` objects (may be empty).
  */
 function read(): Song[] {
   if (typeof window === "undefined") return [];
@@ -51,8 +56,6 @@ function read(): Song[] {
 /**
  * Serialises the songs array back to `localStorage` and fires a
  * `chordlab:songs` custom event so that other tabs / components can react.
- *
- * @param songs - Updated array of `Song` objects to persist.
  */
 function write(songs: Song[]) {
   if (typeof window === "undefined") return;
@@ -62,8 +65,6 @@ function write(songs: Song[]) {
 
 /**
  * Returns all saved songs sorted by creation date (newest first).
- *
- * @returns Array of `Song` objects in descending creation-date order.
  */
 export function listSongs(): Song[] {
   return read().sort((a, b) => b.createdAt - a.createdAt);
@@ -71,9 +72,6 @@ export function listSongs(): Song[] {
 
 /**
  * Finds a single song by its unique identifier.
- *
- * @param id - The song's unique ID.
- * @returns The matching `Song`, or `undefined` if not found.
  */
 export function getSong(id: string): Song | undefined {
   return read().find((s) => s.id === id);
@@ -81,9 +79,7 @@ export function getSong(id: string): Song | undefined {
 
 /**
  * Upserts a song: replaces an existing record with the same `id`, or appends
- * a new one if no match is found.  Persists the result to `localStorage`.
- *
- * @param song - The `Song` object to save or update.
+ * a new one if no match is found. Persists the result to `localStorage`.
  */
 export function saveSong(song: Song) {
   const songs = read();
@@ -95,8 +91,6 @@ export function saveSong(song: Song) {
 
 /**
  * Permanently removes the song with the given ID from `localStorage`.
- *
- * @param id - ID of the song to delete.
  */
 export function deleteSong(id: string) {
   write(read().filter((s) => s.id !== id));
@@ -105,8 +99,6 @@ export function deleteSong(id: string) {
 /**
  * Generates a random, collision-resistant unique ID by combining a base-36
  * random string with the current timestamp in base-36.
- *
- * @returns A short alphanumeric unique ID string.
  */
 export function newId() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);

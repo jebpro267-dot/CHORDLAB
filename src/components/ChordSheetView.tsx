@@ -1,4 +1,5 @@
 import { forwardRef } from "react";
+import { Music } from "lucide-react";
 
 import { transposeChord } from "@/lib/chords";
 import type { Sheet } from "@/lib/sheet";
@@ -68,25 +69,55 @@ export const ChordSheetView = forwardRef<HTMLDivElement, Props>(function ChordSh
               <h3 className="mb-1 font-sans text-xs font-bold uppercase tracking-widest text-accent">
                 [{section.name}]
               </h3>
-              {section.lines.map((line, li) => (
-                <div key={li} className="mb-1.5 font-mono tracking-normal">
-                  {line.chords.length > 0 && (
-                    <pre className="whitespace-pre font-mono tracking-normal select-text">
-                      {renderChordLine(line.chords, effectiveTranspose, useFlats, activeChordTime)}
-                    </pre>
-                  )}
-                  {line.lyric && (
-                    <pre className="whitespace-pre font-mono tracking-normal text-sheet-foreground select-text">
-                      {line.lyric}
-                    </pre>
-                  )}
-                  {showRoman && line.roman && (
-                    <pre className="whitespace-pre font-mono tracking-normal text-muted-foreground select-text">
-                      {line.roman}
-                    </pre>
-                  )}
-                </div>
-              ))}
+              {section.lines.map((line, li) =>
+                line.isInstrumental ? (
+                  <div
+                    key={li}
+                    className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-surface-2/60 px-2.5 py-1.5 font-mono"
+                  >
+                    <Music
+                      className="size-3.5 shrink-0 text-accent"
+                      aria-label={line.instrumentalKind || "Instrumental"}
+                    />
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      {line.chords.map((c, ci) => {
+                        const label = transposeChord(c.label, effectiveTranspose, useFlats);
+                        const active = activeChordTime != null && Math.abs(activeChordTime - c.time) < 0.001;
+                        return (
+                          <span
+                            key={ci}
+                            className={
+                              active
+                                ? "chord-token rounded-xs bg-primary/30 px-1 ring-1 ring-primary/80 text-primary-foreground font-bold"
+                                : "chord-token font-bold"
+                            }
+                          >
+                            {label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div key={li} className="mb-1.5 font-mono tracking-normal">
+                    {line.chords.length > 0 && (
+                      <pre className="whitespace-pre font-mono tracking-normal select-text">
+                        {renderChordLine(line.chords, effectiveTranspose, useFlats, activeChordTime)}
+                      </pre>
+                    )}
+                    {line.lyric && (
+                      <pre className="whitespace-pre font-mono tracking-normal text-sheet-foreground select-text">
+                        {line.lyric}
+                      </pre>
+                    )}
+                    {showRoman && line.roman && (
+                      <pre className="whitespace-pre font-mono tracking-normal text-muted-foreground select-text">
+                        {line.roman}
+                      </pre>
+                    )}
+                  </div>
+                ),
+              )}
             </section>
           ))}
         </div>

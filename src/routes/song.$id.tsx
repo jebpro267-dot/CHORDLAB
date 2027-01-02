@@ -145,6 +145,15 @@ function SongPage() {
 
     setLoaded(true);
 
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ id?: string }>).detail;
+      if (detail?.id === id) {
+        setSong(getSong(id) ?? null);
+      }
+    };
+    window.addEventListener("chordlab:song-updated", onUpdated);
+    return () => window.removeEventListener("chordlab:song-updated", onUpdated);
+
   }, [id]);
 
 
@@ -242,7 +251,13 @@ function SongPage() {
 
       song
 
-        ? buildSheet(song.analysis, song.lyrics, song.romanized, song.syncedLyrics ?? [])
+        ? buildSheet(
+            song.analysis,
+            song.lyrics,
+            song.romanized,
+            song.syncedLyrics ?? [],
+            song.instrumentalIntervals ?? [],
+          )
 
         : null,
 

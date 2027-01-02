@@ -92,7 +92,7 @@ def model_status() -> dict[str, str]:
     return {
         "name": "TensorFlow chord model",
         "status": "healthy",
-        "detail": f"CQT+Viterbi models ready: {', '.join(active_models)}",
+        "detail": f"CQT+Bass CRNN+Viterbi models ready: {', '.join(active_models)}",
     }
 
 
@@ -272,6 +272,30 @@ def extract_harmonic_chroma(
     )
 
 
+def extract_stacked_features(
+    samples: Any,
+    sr: int = SAMPLE_RATE,
+    hop_length: int = HOP_LENGTH,
+    estimate_tuning: bool = True,
+) -> tuple[Any, Any, Any, float]:
+    """Extract 24-bin stacked [harmonic CQT chroma (12), low-register bass CQT chroma (12)].
+
+    Shared identically between CRNN training and inference so bass/inversion roots
+    directly inform neural chord classification as well as acoustic fusion.
+    """
+    import numpy as np
+
+    chroma, bass_chroma, tuning = extract_harmonic_chroma(
+        samples, sr=sr, hop_length=hop_length, estimate_tuning=estimate_tuning
+    )
+    # Guard against 1-frame rounding difference between C2-B6 and C1-B2 CQT calls
+    n_frames = min(len(chroma), len(bass_chroma))
+    chroma = chroma[:n_frames]
+    bass_chroma = bass_chroma[:n_frames]
+    stacked = np.concatenate([chroma, bass_chroma], axis=1).astype(np.float32)
+    return np.nan_to_num(stacked, copy=False), chroma, bass_chroma, tuning
+
+
 def _audio_features(audio: bytes) -> tuple[Any, float]:
     """Backwards-compatible helper returning (chroma, duration)."""
     samples, sr, duration = decode_audio_mono(audio)
@@ -369,28 +393,72 @@ def _quality_prior() -> Any:
     return prior
 
 
-def _viterbi_decode(log_probs: Any, stay_bonus: float = 1.35) -> Any:
-    """Fast vectorized Viterbi HMM decoding with self-transition smoothness."""
+@lru_cache(maxsize=4)
+def _harmonic_transition_matrix(n_classes: int = 109, stay_bonus: float = 1.45) -> Any:
+    """Build musical HMM log-transition prior encoding circle-of-fifths, relative maj/min,
+    diatonic neighbors, and tritone penalties for realistic chord progressions.
+    """
+    import numpy as np
+
+    # Base penalty for switching between arbitrary unrelated chords
+    mat = np.full((n_classes, n_classes), -0.35, dtype=np.float32)
+    # Mild discouragement for entering/leaving 'N' mid-song
+    mat[0, :] = -0.30
+    mat[:, 0] = -0.45
+
+    n_q = len(QUALITIES)
+    major_q_ids = {0, 2, 3, 7, 8}  # "", "7", "maj7", "sus2", "sus4"
+    minor_q_ids = {1, 4, 5}        # "m", "m7", "dim"
+
+    for i in range(1, n_classes):
+        ri, qi = (i - 1) // n_q, (i - 1) % n_q
+        for j in range(1, n_classes):
+            if i == j:
+                mat[i, j] = stay_bonus
+                continue
+            rj, qj = (j - 1) // n_q, (j - 1) % n_q
+            diff = (rj - ri) % 12
+            if diff == 0:
+                # Same root quality refinement (e.g. Gsus4 -> G, G7 -> G)
+                bonus = 0.08
+            elif diff in (5, 7):
+                # Circle of fifths / fourths (IV, V, ii-V, V-I)
+                bonus = 0.22
+            elif (qi in major_q_ids and qj in minor_q_ids and diff == 9) or (
+                qi in minor_q_ids and qj in major_q_ids and diff == 3
+            ):
+                # Relative major <-> minor (e.g. C <-> Am, G <-> Em, F <-> Dm)
+                bonus = 0.20
+            elif diff in (2, 10, 3, 4, 8, 9):
+                # Diatonic step / mediant shift (very common in pop, Bollywood & Kollywood)
+                bonus = 0.10
+            elif diff == 6:
+                # Rare dissonant tritone jump
+                bonus = -0.18
+            else:
+                bonus = 0.0
+            mat[i, j] = -0.35 + bonus
+    return mat
+
+
+def _viterbi_decode(log_probs: Any, stay_bonus: float = 1.45) -> Any:
+    """Vectorized Viterbi HMM decoding with musical harmonic transition priors."""
     import numpy as np
 
     t_steps, n_classes = log_probs.shape
     if t_steps <= 1:
         return np.argmax(log_probs, axis=1)
 
+    trans = _harmonic_transition_matrix(n_classes, stay_bonus=stay_bonus)
     dp = np.empty_like(log_probs, dtype=np.float32)
     backptr = np.empty((t_steps, n_classes), dtype=np.int16)
     dp[0] = log_probs[0]
 
     for t in range(1, t_steps):
-        prev = dp[t - 1]
-        best_global_idx = int(np.argmax(prev))
-        best_global_val = prev[best_global_idx]
-        # Candidate A: switch from best global state (cost = 0)
-        # Candidate B: stay in same state (+stay_bonus)
-        stay_vals = prev + stay_bonus
-        stay_mask = stay_vals >= best_global_val
-        dp[t] = np.where(stay_mask, stay_vals, best_global_val) + log_probs[t]
-        backptr[t] = np.where(stay_mask, np.arange(n_classes, dtype=np.int16), best_global_idx)
+        scores = dp[t - 1][:, None] + trans
+        best_prev = np.argmax(scores, axis=0)
+        dp[t] = scores[best_prev, np.arange(n_classes)] + log_probs[t]
+        backptr[t] = best_prev.astype(np.int16)
 
     path = np.empty(t_steps, dtype=np.int32)
     path[-1] = int(np.argmax(dp[-1]))
@@ -460,7 +528,7 @@ def analyze_audio(
     import numpy as np
 
     samples, sr, duration = decode_audio_mono(audio)
-    chroma, bass_chroma, tuning = extract_harmonic_chroma(samples, sr, hop_length=HOP_LENGTH)
+    stacked_24, chroma, bass_chroma, tuning = extract_stacked_features(samples, sr, hop_length=HOP_LENGTH)
 
     target_lang = (language or "auto").lower().strip()
     if target_lang == "auto":
@@ -473,6 +541,7 @@ def analyze_audio(
         resolved_lang = "english"
 
     windows, centers = _make_windows(chroma)
+    windows_24, _ = _make_windows(stacked_24)
     frame_seconds = HOP_LENGTH / sr
     n_classes = 1 + 12 * len(QUALITIES)
 
@@ -506,17 +575,22 @@ def analyze_audio(
     ac_probs /= np.sum(ac_probs, axis=1, keepdims=True) + 1e-12
     ac_log_probs = np.log(ac_probs + 1e-9)
 
-    # 2. Neural TensorFlow CNN probabilities (fused with acoustic score to eliminate OOD hallucinations)
+    # 2. Neural TensorFlow CRNN (24-bin) or legacy CNN (12-bin) probabilities
     labels = ["N"] + [p + q for p in PITCH_NAMES for q in QUALITIES]
+    model_arch = "acoustic_cqt_only"
     try:
         model, loaded_labels = _load_model(resolved_lang)
-        nn_probs = model(windows, training=False).numpy().astype(np.float32)
+        in_bins = int(model.input_shape[2])
+        nn_input = windows_24 if in_bins == 24 else windows
+        nn_weight = 0.65 if in_bins == 24 else 0.55
+        ac_weight = 1.0 - nn_weight
+        nn_probs = model(nn_input, training=False).numpy().astype(np.float32)
         if len(loaded_labels) == n_classes:
             labels = loaded_labels
-            # Check model entropy / confidence; blend 55% neural + 45% harmonic CQT templates
             nn_log_probs = np.log(np.clip(nn_probs, 1e-7, 1.0))
-            fused_log_probs = 0.55 * nn_log_probs + 0.45 * ac_log_probs
-            fused_probs = 0.55 * nn_probs + 0.45 * ac_probs
+            fused_log_probs = nn_weight * nn_log_probs + ac_weight * ac_log_probs
+            fused_probs = nn_weight * nn_probs + ac_weight * ac_probs
+            model_arch = "crnn_24bin_cqt_bass" if in_bins == 24 else "cnn_12bin_cqt"
         else:
             fused_log_probs = ac_log_probs
             fused_probs = ac_probs
@@ -524,7 +598,7 @@ def analyze_audio(
         fused_log_probs = ac_log_probs
         fused_probs = ac_probs
 
-    # 3. Viterbi HMM smoothing + short-flicker merge
+    # 3. Musical HMM Viterbi smoothing + short-flicker merge
     predictions = _viterbi_decode(fused_log_probs, stay_bonus=1.45)
 
     events: list[dict[str, float | str]] = []
@@ -559,6 +633,7 @@ def analyze_audio(
         "chords": smoothed_events,
         "language": resolved_lang,
         "tuningOffset": round(float(tuning), 3),
+        "modelArch": model_arch,
     }
     if return_features:
         out["features"] = {

@@ -14,6 +14,7 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -1221,6 +1222,14 @@ async def chord_model(
     if len(audio) > max_bytes:
         raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
 
+    # Check SHA-256 analysis cache first for instant repeat analysis (<0.3s!)
+    from backend.stem_engine import get_cached_analysis, save_cached_analysis, sha256_bytes
+
+    audio_hash = sha256_bytes(audio)
+    cached_an = get_cached_analysis(audio_hash, language)
+    if cached_an is not None:
+        return {**cached_an, "cached": True}
+
     duration = 180.0
     try:
         import io
@@ -1243,7 +1252,8 @@ async def chord_model(
         if analysis.get("duration"):
             duration = float(analysis["duration"])
         resolved_lang = analysis.get("language", resolved_lang)
-        model_name = f"chordlab-tensorflow-cqt-{resolved_lang}"
+        arch = analysis.get("modelArch", "cqt")
+        model_name = f"chordlab-tensorflow-{arch}-{resolved_lang}"
     except Exception as tf_error:
         print("TensorFlow ACR analysis failed, falling back to chroma:", tf_error)
         chords = await run_in_threadpool(_extract_chords_chroma, audio, duration)
@@ -1255,7 +1265,7 @@ async def chord_model(
         print("Key/beat estimation warning:", metric_err)
         metrics = {"bpm": 120, "beats": [0.0, 0.5, 1.0, 1.5], "timeSignature": 4, "key": "C", "keyPc": 0, "mode": "major", "beatChords": []}
 
-    return {
+    payload = {
         "ok": True,
         "beats": {
             "bpm": metrics["bpm"],
@@ -1273,6 +1283,8 @@ async def chord_model(
         },
         "models": {"chordModel": model_name},
     }
+    save_cached_analysis(audio_hash, language, payload)
+    return payload
 
 
 def _note_id(root: str) -> str:
@@ -1535,15 +1547,177 @@ def _separate_audio(audio: bytes, filename: str) -> tuple[bytes, list[str]]:
         return archive_path.read_bytes(), [s["name"] for s in manifest_stems]
 
 
-@app.post("/api/separate", dependencies=[Depends(require_user)])
-async def separate(file: UploadFile = File(...)):
-    """Stem separation endpoint extracting ONLY genuinely present instruments into a ZIP archive.
+_SEPARATE_JOBS: dict[str, dict[str, Any]] = {}
+_SEPARATE_LOCK = threading.Lock()
 
-    Includes a `manifest.json` file and `X-Detected-Stems` response header listing each
-    detected instrument and its relative prominence percentage.
-    """
+
+class SeparateCachedStartRequest(BaseModel):
+    audioId: str = Field(min_length=4, max_length=64)
+    mode: str = "fast"
+
+
+def _prune_old_separate_jobs() -> None:
+    with _SEPARATE_LOCK:
+        if len(_SEPARATE_JOBS) > 20:
+            for k in list(_SEPARATE_JOBS.keys())[:-10]:
+                _SEPARATE_JOBS.pop(k, None)
+
+
+def _run_separate_job(job_id: str, audio_bytes: bytes, filename: str, mode: str) -> None:
+    def on_progress(pct: int, msg: str) -> None:
+        with _SEPARATE_LOCK:
+            job = _SEPARATE_JOBS.get(job_id)
+            if job and job.get("status") == "running":
+                job["progress"] = pct
+                job["stage"] = msg
+
+    try:
+        from backend.stem_engine import separate_audio_commercial
+
+        archive_bytes, detected, manifest = separate_audio_commercial(
+            audio_bytes,
+            filename=filename,
+            mode=mode,
+            on_progress=on_progress,
+        )
+        with _SEPARATE_LOCK:
+            _SEPARATE_JOBS[job_id] = {
+                "jobId": job_id,
+                "status": "done",
+                "progress": 100,
+                "stage": "Done",
+                "detectedStems": detected,
+                "engine": manifest.get("engine", "demucs"),
+                "model": manifest.get("model", "htdemucs_6s"),
+                "mode": manifest.get("mode", mode),
+                "elapsedS": manifest.get("elapsed_s", 0.0),
+                "cached": bool(manifest.get("cached", False)),
+                "archive": archive_bytes,
+            }
+    except Exception as err:
+        print(f"[SeparateJob {job_id}] error:", err)
+        with _SEPARATE_LOCK:
+            _SEPARATE_JOBS[job_id] = {
+                "jobId": job_id,
+                "status": "error",
+                "progress": 0,
+                "stage": "Failed",
+                "error": str(err),
+            }
+
+
+@app.post("/api/separate-start", dependencies=[Depends(require_user)])
+async def separate_start(
+    file: UploadFile = File(...),
+    mode: str = Form(default="fast"),
+) -> dict:
+    """Start async commercial-grade 6-stem separation (immune to Cloudflare 100s timeout)."""
+    require_feature("stem_separation")
+    max_sep_mb = load_app_settings().limits.max_separation_mb
+    max_sep_bytes = max_sep_mb * 1024 * 1024
+    audio = await file.read(max_sep_bytes + 1)
+    if not audio:
+        raise HTTPException(400, "The audio file is empty.")
+    if len(audio) > max_sep_bytes:
+        raise HTTPException(400, f"That file is too large to separate ({max_sep_mb} MB max).")
+    norm_mode = "studio" if (mode or "").lower().strip() == "studio" else "fast"
+    job_id = secrets.token_hex(8)
+    _prune_old_separate_jobs()
+    with _SEPARATE_LOCK:
+        _SEPARATE_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "progress": 2,
+            "stage": "Queued for neural 6-stem separation…",
+            "mode": norm_mode,
+        }
+    threading.Thread(
+        target=_run_separate_job,
+        args=(job_id, audio, file.filename or "audio.mp3", norm_mode),
+        daemon=True,
+    ).start()
+    return {
+        "jobId": job_id,
+        "status": "running",
+        "progress": 2,
+        "stage": "Queued for neural 6-stem separation…",
+        "mode": norm_mode,
+    }
+
+
+@app.post("/api/separate-cached-start", dependencies=[Depends(require_user)])
+async def separate_cached_start(data: SeparateCachedStartRequest) -> dict:
+    """Start async separation directly from server-cached audioId (skips mobile re-upload!)."""
+    require_feature("stem_separation")
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", data.audioId)
+    matches = list(AUDIO_CACHE_DIR.glob(f"{safe_id}.*"))
+    if not matches or not matches[0].is_file():
+        raise HTTPException(404, "Cached audio file not found")
+    audio_bytes = matches[0].read_bytes()
+    norm_mode = "studio" if (data.mode or "").lower().strip() == "studio" else "fast"
+    job_id = secrets.token_hex(8)
+    _prune_old_separate_jobs()
+    with _SEPARATE_LOCK:
+        _SEPARATE_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "progress": 2,
+            "stage": "Starting cached track 6-stem separation…",
+            "mode": norm_mode,
+        }
+    threading.Thread(
+        target=_run_separate_job,
+        args=(job_id, audio_bytes, matches[0].name, norm_mode),
+        daemon=True,
+    ).start()
+    return {
+        "jobId": job_id,
+        "status": "running",
+        "progress": 2,
+        "stage": "Starting cached track 6-stem separation…",
+        "mode": norm_mode,
+    }
+
+
+@app.get("/api/separate-status/{job_id}")
+async def separate_status(job_id: str) -> dict:
+    with _SEPARATE_LOCK:
+        job = _SEPARATE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Separation job not found")
+    return {k: v for k, v in job.items() if k != "archive"}
+
+
+@app.get("/api/separate-download/{job_id}")
+async def separate_download(job_id: str):
+    from fastapi.responses import Response
+
+    with _SEPARATE_LOCK:
+        job = _SEPARATE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Separation job not found")
+    if job.get("status") != "done" or not job.get("archive"):
+        raise HTTPException(409, "Separation job is not ready yet")
+    detected = job.get("detectedStems", [])
+    return Response(
+        content=job["archive"],
+        media_type="application/zip",
+        headers={
+            "X-Detected-Stems": ",".join(detected),
+            "Access-Control-Expose-Headers": "X-Detected-Stems",
+        },
+    )
+
+
+@app.post("/api/separate", dependencies=[Depends(require_user)])
+async def separate(
+    file: UploadFile = File(...),
+    mode: str = Form(default="fast"),
+):
+    """Sync commercial-grade 6-stem separation endpoint returning compressed MP3 stems + manifest.json."""
     require_feature("stem_separation")
     from fastapi.responses import Response
+    from backend.stem_engine import separate_audio_commercial
 
     max_sep_mb = load_app_settings().limits.max_separation_mb
     max_sep_bytes = max_sep_mb * 1024 * 1024
@@ -1553,7 +1727,12 @@ async def separate(file: UploadFile = File(...)):
     if len(audio) > max_sep_bytes:
         raise HTTPException(400, f"That file is too large to separate ({max_sep_mb} MB max).")
     try:
-        archive, detected = await run_in_threadpool(_separate_audio, audio, file.filename or "audio.mp3")
+        archive, detected, _manifest = await run_in_threadpool(
+            separate_audio_commercial,
+            audio,
+            file.filename or "audio.mp3",
+            mode,
+        )
         return Response(
             content=archive,
             media_type="application/zip",
@@ -2023,6 +2202,130 @@ def _extract_chords_chroma(audio_bytes: bytes, duration: float) -> list[dict]:
 class AnalyzeLinkRequest(BaseModel):
     url: str
     language: str = "auto"
+    includeLyrics: bool = False
+
+
+class TranscribeStartRequest(BaseModel):
+    audioId: str = Field(min_length=4, max_length=64)
+    language: str = "auto"
+    style: str = "auto"
+
+
+_TRANSCRIBE_JOBS: dict[str, dict[str, Any]] = {}
+_TRANSCRIBE_LOCK = threading.Lock()
+
+
+def _run_transcribe_job(job_id: str, audio_bytes: bytes, language: str, style: str) -> None:
+    def on_stage(msg: str) -> None:
+        with _TRANSCRIBE_LOCK:
+            job = _TRANSCRIBE_JOBS.get(job_id)
+            if job and job.get("status") == "running":
+                job["stage"] = msg
+
+    try:
+        from backend.audio_lyrics import transcribe_audio_lyrics
+        res = transcribe_audio_lyrics(audio_bytes, language, style, on_stage=on_stage)
+        with _TRANSCRIBE_LOCK:
+            _TRANSCRIBE_JOBS[job_id] = {
+                "jobId": job_id,
+                "status": "done",
+                "stage": "Done",
+                "result": res,
+            }
+    except Exception as err:
+        print(f"[TranscribeJob {job_id}] error:", err)
+        with _TRANSCRIBE_LOCK:
+            _TRANSCRIBE_JOBS[job_id] = {
+                "jobId": job_id,
+                "status": "error",
+                "stage": "Failed",
+                "error": str(err),
+            }
+
+
+def _prune_old_transcribe_jobs() -> None:
+    with _TRANSCRIBE_LOCK:
+        if len(_TRANSCRIBE_JOBS) > 40:
+            for k in list(_TRANSCRIBE_JOBS.keys())[:-20]:
+                _TRANSCRIBE_JOBS.pop(k, None)
+
+
+def _warmup_ml_background() -> None:
+    """Preload TensorFlow & master/english chord model in background so first tap is fast."""
+    try:
+        from backend.chord_model import _load_model
+        _load_model("english")
+    except Exception:
+        pass
+
+
+@app.on_event("startup")
+async def _on_startup_warmup() -> None:
+    threading.Thread(target=_warmup_ml_background, daemon=True).start()
+
+
+@app.post("/api/transcribe-start")
+async def transcribe_start_endpoint(data: TranscribeStartRequest) -> dict:
+    """Start async local Whisper transcription on a cached audio file (immune to Cloudflare 100s timeout)."""
+    require_feature("lyrics_lookup")
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", data.audioId)
+    matches = list(AUDIO_CACHE_DIR.glob(f"{safe_id}.*"))
+    if not matches or not matches[0].is_file():
+        raise HTTPException(404, "Cached audio file not found")
+    audio_bytes = matches[0].read_bytes()
+    job_id = secrets.token_hex(8)
+    _prune_old_transcribe_jobs()
+    with _TRANSCRIBE_LOCK:
+        _TRANSCRIBE_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "stage": "Starting vocal isolation & lyrics model…",
+        }
+    threading.Thread(
+        target=_run_transcribe_job,
+        args=(job_id, audio_bytes, data.language, data.style),
+        daemon=True,
+    ).start()
+    return {"jobId": job_id, "status": "running", "stage": "Starting vocal isolation & lyrics model…"}
+
+
+@app.post("/api/transcribe-upload-start", dependencies=[Depends(require_user)])
+async def transcribe_upload_start_endpoint(
+    file: UploadFile = File(...),
+    language: str = Form(default="auto"),
+    style: str = Form(default="auto"),
+) -> dict:
+    """Start async local Whisper transcription on an uploaded audio file (immune to Cloudflare 100s timeout)."""
+    require_feature("lyrics_lookup")
+    max_bytes = load_app_settings().limits.max_analysis_mb * 1024 * 1024
+    audio = await file.read(max_bytes + 1)
+    if not audio:
+        raise HTTPException(400, "Audio file is empty")
+    if len(audio) > max_bytes:
+        raise HTTPException(413, f"Audio file is larger than {max_bytes // (1024 * 1024)} MB")
+    job_id = secrets.token_hex(8)
+    _prune_old_transcribe_jobs()
+    with _TRANSCRIBE_LOCK:
+        _TRANSCRIBE_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "stage": "Starting vocal isolation & lyrics model…",
+        }
+    threading.Thread(
+        target=_run_transcribe_job,
+        args=(job_id, audio, language, style),
+        daemon=True,
+    ).start()
+    return {"jobId": job_id, "status": "running", "stage": "Starting vocal isolation & lyrics model…"}
+
+
+@app.get("/api/transcribe-status/{job_id}")
+async def transcribe_status_endpoint(job_id: str) -> dict:
+    with _TRANSCRIBE_LOCK:
+        job = _TRANSCRIBE_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Transcription job not found")
+    return job
 
 
 @app.post("/api/analyze-link")
@@ -2046,41 +2349,75 @@ async def analyze_link_endpoint(data: AnalyzeLinkRequest) -> dict:
     audio_bytes = file_path.read_bytes()
     duration = float(import_info.get("duration") or 180.0)
 
-    # 2. Single-decode harmonic CQT + TensorFlow ACR + Viterbi chord recognition
-    precomputed = None
-    try:
-        from backend.chord_model import analyze_audio as tf_analyze_audio
-        analysis = await run_in_threadpool(tf_analyze_audio, audio_bytes, data.language, True)
-        chords = analysis.get("chords", [])
-        precomputed = analysis.get("features")
-        if analysis.get("duration"):
-            duration = float(analysis["duration"])
-        lang_used = analysis.get("language", data.language or "english")
-    except Exception as tf_err:
-        print("Analyze link: TensorFlow error, fallback to chroma:", tf_err)
-        chords = await run_in_threadpool(_extract_chords_chroma, audio_bytes, duration)
-        lang_used = data.language if data.language and data.language != "auto" else "english"
+    # 2. Check SHA-256 analysis cache first (skips TF + CQT + beat tracking on repeat links!)
+    from backend.stem_engine import get_cached_analysis, save_cached_analysis, sha256_bytes
 
-    # 3. Estimate key, tempo, beats using precomputed audio/chroma (zero extra MP3 decode!)
-    metrics = await run_in_threadpool(_estimate_key_and_beats, audio_bytes, chords, duration, precomputed)
-
-    # 4. DIRECT LOCAL AUDIO-TO-LYRICS ANALYSIS (Whisper + neural Hinglish/Tanglish) — NO online lyrics fetching!
-    lyrics_data: dict = {"plain": "", "transliterated": "", "synced": [], "source": "none"}
-    if load_app_settings().features.lyrics_lookup:
+    audio_hash = sha256_bytes(audio_bytes)
+    cached_an = get_cached_analysis(audio_hash, data.language)
+    if cached_an is not None:
+        chords = cached_an["chords"]["results"]
+        lang_used = cached_an["chords"]["language"]
+        metrics = {
+            "bpm": cached_an["beats"]["bpm"],
+            "beats": cached_an["beats"]["beats"],
+            "timeSignature": cached_an["beats"]["timeSignature"],
+            "key": cached_an["key"]["key"],
+            "keyPc": cached_an["key"]["keyPc"],
+            "mode": cached_an["key"]["mode"],
+            "beatChords": cached_an.get("beatChords", []),
+        }
+        precomputed = None
+    else:
+        # Single-decode harmonic CQT + TensorFlow ACR + Viterbi chord recognition
+        precomputed = None
         try:
-            from backend.audio_lyrics import transcribe_audio_lyrics
-            lyrics_data = await run_in_threadpool(
-                transcribe_audio_lyrics,
-                None if precomputed is not None else audio_bytes,
-                data.language if data.language and data.language != "auto" else "auto",
-                "auto",
-                precomputed["samples"] if precomputed is not None else None,
-                int(precomputed["sr"]) if precomputed is not None else 22050,
-            )
-        except Exception as asr_err:
-            print("Direct audio-to-lyrics error:", asr_err)
+            from backend.chord_model import analyze_audio as tf_analyze_audio
+            analysis = await run_in_threadpool(tf_analyze_audio, audio_bytes, data.language, True)
+            chords = analysis.get("chords", [])
+            precomputed = analysis.get("features")
+            if analysis.get("duration"):
+                duration = float(analysis["duration"])
+            lang_used = analysis.get("language", data.language or "english")
+            arch = analysis.get("modelArch", "cqt")
+            model_name = f"chordlab-tensorflow-{arch}-{lang_used}"
+        except Exception as tf_err:
+            print("Analyze link: TensorFlow error, fallback to chroma:", tf_err)
+            chords = await run_in_threadpool(_extract_chords_chroma, audio_bytes, duration)
+            lang_used = data.language if data.language and data.language != "auto" else "english"
+            model_name = f"chordlab-chroma-{lang_used}"
 
-    if not lyrics_data.get("plain"):
+        # 3. Estimate key, tempo, beats using precomputed audio/chroma (zero extra MP3 decode!)
+        metrics = await run_in_threadpool(_estimate_key_and_beats, audio_bytes, chords, duration, precomputed)
+        save_cached_analysis(audio_hash, data.language, {
+            "ok": True,
+            "beats": {"bpm": metrics["bpm"], "beats": metrics["beats"], "timeSignature": metrics["timeSignature"]},
+            "key": {"key": metrics["key"], "keyPc": metrics["keyPc"], "mode": metrics["mode"]},
+            "chords": {"results": chords, "language": lang_used},
+            "beatChords": metrics["beatChords"],
+            "models": {"chordModel": model_name},
+        })
+
+    # 4. Direct local Whisper transcription (async by default so mobile/Cloudflare never hits 100s timeout!)
+    lyrics_data: dict = {"plain": "", "transliterated": "", "synced": [], "source": "none"}
+    lyrics_pending = False
+    if load_app_settings().features.lyrics_lookup:
+        if data.includeLyrics:
+            try:
+                from backend.audio_lyrics import transcribe_audio_lyrics
+                lyrics_data = await run_in_threadpool(
+                    transcribe_audio_lyrics,
+                    audio_bytes,
+                    data.language if data.language and data.language != "auto" else "auto",
+                    "auto",
+                    precomputed["samples"] if precomputed is not None else None,
+                    int(precomputed["sr"]) if precomputed is not None else 22050,
+                )
+            except Exception as asr_err:
+                print("Direct audio-to-lyrics error:", asr_err)
+        else:
+            lyrics_pending = True
+
+    if not lyrics_pending and not lyrics_data.get("plain"):
         # Check if genuine lyrics or text lines are available in the video description
         desc = import_info.get("description", "")
         clean_lines = [
@@ -2101,7 +2438,9 @@ async def analyze_link_endpoint(data: AnalyzeLinkRequest) -> dict:
         "lyrics": lyrics_data.get("plain", ""),
         "transliteratedLyrics": lyrics_data.get("transliterated", ""),
         "syncedLyrics": lyrics_data.get("synced", []),
+        "instrumentalIntervals": lyrics_data.get("instrumentalIntervals", []),
         "lyricsSource": lyrics_data.get("source", "none"),
+        "lyricsPending": lyrics_pending,
         "analysis": {
             "duration": duration,
             "bpm": metrics["bpm"],

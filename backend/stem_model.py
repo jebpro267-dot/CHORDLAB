@@ -19,6 +19,7 @@ STEM_NAMES = (
     "piano",
     "drums",
     "bass_guitar",
+    "guitar",
     "acoustic_guitar",
     "electric_guitar",
     "flute",
@@ -32,6 +33,7 @@ STEM_LABELS: dict[str, str] = {
     "piano": "Piano",
     "drums": "Drums",
     "bass_guitar": "Bass Guitar",
+    "guitar": "Guitar",
     "acoustic_guitar": "Acoustic Guitar",
     "electric_guitar": "Electric Guitar",
     "flute": "Flute",
@@ -113,11 +115,11 @@ def stem_analysis_status() -> dict[str, str]:
     has_model = STEM_MODEL_PATH.is_file()
 
     status = "healthy" if has_scipy else "degraded"
-    detail = "Fast spectral stem analyzer ready"
+    detail = "In-process 6-stem engine ready"
     if has_demucs and has_torch:
-        detail += " (Demucs deep-separation enabled)"
+        detail = "In-process htdemucs_6s (Fast 6-Stem) + htdemucs_ft (Studio HD Ensemble) + SHA-256 MP3 cache"
     if has_model:
-        detail += " + Deep neural stem classifier trained"
+        detail += " + acoustic instrument refinement"
 
     return {
         "name": "Stem analysis model",
