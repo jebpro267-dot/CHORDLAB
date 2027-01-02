@@ -116,7 +116,7 @@
 
 ---
 
-## Phase 3 — Improvisation Studio & A–Z Model Upgrades *(Code Complete — CPU Retrain Running, Awaiting Approval)*
+## Phase 3 — Improvisation Studio & A–Z Model Upgrades *(Complete — Committed `8b6d0ae`, Retrained)*
 
 **Goal:** Transform ChordLab into an interactive improvisation coach for Western, Hindustani, and Carnatic musicians, and upgrade every ML training/inference pipeline A–Z.
 
@@ -143,7 +143,7 @@
 - [x] **Transliteration (`backend/train_translit_model.py`)**: upgraded encoder to **Bidirectional GRU + Attention Seq2Seq**, 150-word exact + CER evaluation, atomic save.
 - [x] **Lyrics LM (`backend/train_lyrics_model.py`, `backend/lyrics_model.py`)**: `LayerNormalization` + `EarlyStopping(val_loss)` + LR decay + **top-p nucleus sampling** + atomic save.
 - [x] **Whisper STT (`backend/audio_lyrics.py`)**: overlapping 240s chunk transcription up to 15 min (no more 6-min truncation) + configurable `WHISPER_BEAM_SIZE` (default `2`).
-- [x] **Orchestrator (`backend/train_all_models.py`)**: full end-to-end training & metrics runner (CPU retrain running in background).
+- [x] **Orchestrator (`backend/train_all_models.py`)**: full end-to-end training & metrics runner completed (`5400.8s`; see [`docs/BENCHMARKS.md`](BENCHMARKS.md) — Tamil ACR **86.85%**, Tamil→Tanglish **84.67%**, Master ACR **91.58%**, English ACR **96.93%**, Hindi→Hinglish **92.00%**).
 
 ### Affected Files (Phase 3)
 - `src/lib/theory/*` (scales, arpeggios, guide-tones, functional-harmony, ragas/hindustani, ragas/carnatic, licks, backing-gen — new).
@@ -158,7 +158,7 @@
 
 ---
 
-## Phase 4 — Learning, Creation, MIDI/MusicXML, Cloud Sync & Polish *(Complete — Awaiting Final Retrain Metrics)*
+## Phase 4 — Learning, Creation, MIDI/MusicXML, Cloud Sync & Polish *(Complete — Committed `6136e2d`)*
 
 **Goal:** Deliver a complete musician ecosystem — structured learning, advanced songwriting tools, industry-standard formats, multi-device self-hosted sync, full accessibility, and adaptive mobile/tablet/desktop layouts.
 
